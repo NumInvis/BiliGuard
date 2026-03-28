@@ -1,0 +1,61 @@
+# ========== Python ==========
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+*.egg
+
+# ========== 虚拟环境 ==========
+backend/venv/
+.venv/
+
+# ========== Node.js ==========
+frontend/node_modules/
+frontend/dist/
+
+# ========== IDE ==========
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+*.sublime-project
+*.sublime-workspace
+
+# ========== OS ==========
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# ========== 数据库 ==========
+*.db
+*.sqlite
+*.sqlite3
+!backend/data/.gitkeep
+
+# ========== 日志 ==========
+*.log
+logs/
+
+# ========== 环境配置与密钥 ==========
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.secret_key
+backend/settings_override.env
+
+# ========== 临时文件 ==========
+*.tmp
+*.bak
+*.pid
+.pids
+test_*.py
+_check_*.py
+_verify_*.py
+
+# ========== 构建产物 ==========
+frontend/*.local
