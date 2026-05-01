@@ -33,7 +33,7 @@ class ShopService:
         return CONFIG.SHOP_ITEMS
     
     async def buy_item(self, user_id: str, item_name: str, count: int = 1) -> dict:
-        """购买物品"""
+        """购买物品 - 使用事务防止竞态条件"""
         if item_name not in CONFIG.SHOP_ITEMS:
             return {"success": False, "message": f"商品不存在！可用：{', '.join(CONFIG.SHOP_ITEMS.keys())}"}
         
@@ -42,65 +42,57 @@ class ShopService:
         today = today_str()
         
         async with aiosqlite.connect(self.db_path) as db:
-            # 检查限购
-            if item['daily_limit'] > 0:
-                cursor = await db.execute(
-                    "SELECT count FROM purchase_log WHERE user_id = ? AND item_name = ? AND purchase_date = ?",
-                    (user_id, item_name, today)
-                )
-                row = await cursor.fetchone()
-                bought_today = int(row[0]) if row else 0
-
-                if bought_today + count > item['daily_limit']:
-                    return {
-                        "success": False,
-                        "message": f"今日购买已达上限！\n今日已买：{bought_today}次\n限购：{item['daily_limit']}次/天"
-                    }
-            
-            # 检查余额
-            cursor = await db.execute(
-                "SELECT balance FROM users WHERE user_id = ?",
-                (user_id,)
-            )
-            row = await cursor.fetchone()
-            if not row:
-                return {"success": False, "message": "用户不存在"}
-            
+            await db.execute("BEGIN IMMEDIATE")
             try:
-                balance = int(row[0]) if row[0] else 0
-            except (ValueError, TypeError):
-                balance = 0
-            
-            if balance < total_price:
-                return {"success": False, "message": f"星声不足！需要{format_num(total_price)}，当前{format_num(balance)}"}
-            
-            # 扣款并添加物品
-            new_balance = balance - total_price
-            await db.execute(
-                "UPDATE users SET balance = ? WHERE user_id = ?",
-                (new_balance, user_id)
-            )
-            await db.execute(
-                """INSERT INTO inventory (user_id, item_name, quantity) VALUES (?, ?, ?)
-                   ON CONFLICT(user_id, item_name) DO UPDATE SET quantity = quantity + ?""",
-                (user_id, item_name, count, count)
-            )
-            
-            if item['daily_limit'] > 0:
-                await db.execute(
-                    """INSERT INTO purchase_log (user_id, item_name, purchase_date, count) VALUES (?, ?, ?, ?)
-                       ON CONFLICT(user_id, item_name, purchase_date) DO UPDATE SET count = count + ?""",
-                    (user_id, item_name, today, count, count)
+                # 检查限购（在事务中）
+                if item['daily_limit'] > 0:
+                    cursor = await db.execute(
+                        "SELECT count FROM purchase_log WHERE user_id = ? AND item_name = ? AND purchase_date = ?",
+                        (user_id, item_name, today)
+                    )
+                    row = await cursor.fetchone()
+                    bought_today = int(row[0]) if row else 0
+
+                    if bought_today + count > item['daily_limit']:
+                        await db.rollback()
+                        return {
+                            "success": False,
+                            "message": f"今日购买已达上限！\n今日已买：{bought_today}次\n限购：{item['daily_limit']}次/天"
+                        }
+                
+                # 原子扣款：检查余额并扣款在同一语句中
+                cursor = await db.execute(
+                    "UPDATE users SET balance = balance - ? WHERE user_id = ? AND balance >= ?",
+                    (total_price, user_id, total_price)
                 )
-            
-            await db.commit()
+                
+                if cursor.rowcount == 0:
+                    await db.rollback()
+                    return {"success": False, "message": f"星声不足！需要{format_num(total_price)}星声"}
+                
+                await db.execute(
+                    """INSERT INTO inventory (user_id, item_name, quantity) VALUES (?, ?, ?)
+                       ON CONFLICT(user_id, item_name) DO UPDATE SET quantity = quantity + ?""",
+                    (user_id, item_name, count, count)
+                )
+                
+                if item['daily_limit'] > 0:
+                    await db.execute(
+                        """INSERT INTO purchase_log (user_id, item_name, purchase_date, count) VALUES (?, ?, ?, ?)
+                           ON CONFLICT(user_id, item_name, purchase_date) DO UPDATE SET count = count + ?""",
+                        (user_id, item_name, today, count, count)
+                    )
+                
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                raise
         
         return {
             "success": True,
             "item_name": item_name,
             "count": count,
-            "total_price": total_price,
-            "new_balance": new_balance
+            "total_price": total_price
         }
     
     async def get_inventory(self, user_id: str) -> dict:
