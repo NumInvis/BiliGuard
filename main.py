@@ -885,7 +885,7 @@ class EconomyPlugin(Star):
             # 给所有用户发放赛季成就
             for (uid,) in users:
                 achievement_id = f"season_{new_season-1}_pioneer"
-                await self.achievement_service._grant_achievement(db, uid, achievement_id)
+                await self.achievement_service.grant_achievement_with_db(db, uid, achievement_id)
             
             await db.commit()
         
@@ -2161,7 +2161,7 @@ class EconomyPlugin(Star):
                     if random.random() < 0.03:  # 3%概率
                         # 授予金色成就：形同陌路
                         achievement_id = "golden_stranger"
-                        await self.achievement_service._grant_achievement(db, user_id, achievement_id)
+                        await self.achievement_service.grant_achievement_with_db(db, user_id, achievement_id)
                         achievement_msg = "\n🎁 恭喜获得金色成就：形同陌路"
                 
                 await db.commit()
@@ -2297,7 +2297,7 @@ class EconomyPlugin(Star):
                 if random.random() < 0.03:  # 3%概率
                     # 授予金色成就：形同陌路
                     achievement_id = "golden_stranger"
-                    await self.achievement_service._grant_achievement(db, user_id, achievement_id)
+                    await self.achievement_service.grant_achievement_with_db(db, user_id, achievement_id)
                     achievement_msg = "\n🎁 恭喜获得金色成就：形同陌路"
             
             await db.commit()

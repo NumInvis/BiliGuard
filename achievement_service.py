@@ -155,6 +155,40 @@ class AchievementService:
             await db.commit()
             return new_achievements
     
+    async def grant_achievement_with_db(self, db, user_id: str, achievement_id: str) -> bool:
+        """在已有数据库连接上授予成就（用于赛季重置等批量操作）"""
+        # 检查是否已获得
+        cursor = await db.execute(
+            "SELECT 1 FROM user_achievements WHERE user_id = ? AND achievement_id = ?",
+            (user_id, achievement_id)
+        )
+        if await cursor.fetchone():
+            return False
+        
+        # 授予成就
+        await db.execute(
+            "INSERT INTO user_achievements (user_id, achievement_id, obtain_time) VALUES (?, ?, ?)",
+            (user_id, achievement_id, now_str())
+        )
+        
+        # 添加成就加成
+        if achievement_id in ACHIEVEMENTS:
+            achievement = ACHIEVEMENTS[achievement_id]
+            rarity = achievement.get("rarity", "blue")
+            
+            # 从配置文件读取加成配置
+            bonus_config = CONFIG.ACHIEVEMENT_BONUSES.get(rarity, {})
+            bonus_type = bonus_config.get("type", "signin_extra")
+            bonus_value = bonus_config.get("value", 1)
+            
+            # 根据加成类型添加到数据库
+            await db.execute(
+                "INSERT OR IGNORE INTO achievement_bonuses (user_id, achievement_id, bonus_type, bonus_value) VALUES (?, ?, ?, ?)",
+                (user_id, achievement_id, bonus_type, bonus_value)
+            )
+        
+        return True
+    
     async def grant_achievement(self, user_id: str, achievement_id: str) -> bool:
         """给指定用户授予成就"""
         async with aiosqlite.connect(self.db_path) as db:
