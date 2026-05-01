@@ -1118,29 +1118,65 @@ class EconomyPlugin(Star):
             yield event.plain_result("❌ 不能给自己转账！")
             return
         
-        sender = await self._get_user(sender_id)
-        if sender['balance'] < amount:
-            yield event.plain_result(f"❌ 余额不足！当前：{format_num(sender['balance'])}星声")
-            return
-        
+        # 在单事务内完成转账（原子操作）
         async with aiosqlite.connect(self.db_path) as db:
-            await db.execute(
-                "UPDATE users SET balance = balance - ? WHERE user_id = ?",
-                (amount, sender_id)
-            )
-            await db.execute(
-                """INSERT INTO users (user_id, balance) VALUES (?, ?)
-                   ON CONFLICT(user_id) DO UPDATE SET balance = balance + ?""",
-                (target_id, amount, amount)
-            )
-            await db.commit()
-        
-        yield event.plain_result(
-            f"⛔ 转账成功！\n"
-            f"🎁 转出：{format_num(amount)}星声\n"
-            f"👤 给：{mask_id(target_id)}\n"
-            f"🎁 您剩余：{format_num(sender['balance'] - amount)}星声"
-        )
+            await db.execute("BEGIN IMMEDIATE")
+            
+            try:
+                # 验证收款方是否存在
+                cursor = await db.execute(
+                    "SELECT 1 FROM users WHERE user_id = ?",
+                    (target_id,)
+                )
+                if not await cursor.fetchone():
+                    await db.commit()
+                    yield event.plain_result(f"❌ 收款方 {mask_id(target_id)} 未注册！")
+                    return
+                
+                # 原子扣款（带余额检查）
+                cursor = await db.execute(
+                    "UPDATE users SET balance = balance - ? WHERE user_id = ? AND balance >= ?",
+                    (amount, sender_id, amount)
+                )
+                
+                if cursor.rowcount == 0:
+                    await db.commit()
+                    # 获取当前余额用于提示
+                    cursor = await db.execute(
+                        "SELECT balance FROM users WHERE user_id = ?",
+                        (sender_id,)
+                    )
+                    row = await cursor.fetchone()
+                    balance = int(row[0]) if row and row[0] else 0
+                    yield event.plain_result(f"❌ 余额不足！当前：{format_num(balance)}星声")
+                    return
+                
+                # 给收款方加钱
+                await db.execute(
+                    "UPDATE users SET balance = balance + ? WHERE user_id = ?",
+                    (amount, target_id)
+                )
+                
+                # 获取转账后的余额
+                cursor = await db.execute(
+                    "SELECT balance FROM users WHERE user_id = ?",
+                    (sender_id,)
+                )
+                row = await cursor.fetchone()
+                new_balance = int(row[0]) if row and row[0] else 0
+                
+                await db.commit()
+                
+                yield event.plain_result(
+                    f"✅ 转账成功！\n"
+                    f"💸 转出：{format_num(amount)}星声\n"
+                    f"👤 给：{mask_id(target_id)}\n"
+                    f"💰 您剩余：{format_num(new_balance)}星声"
+                )
+                
+            except Exception:
+                await db.rollback()
+                raise
     
     @filter.command("资产排行榜")
     async def cmd_ranking(self, event: AstrMessageEvent):
@@ -1832,74 +1868,58 @@ class EconomyPlugin(Star):
                 logger.info("[on_llm_response] 回复内容为空，跳过处理")
                 return
             
-            # 检查是否包含扣除星声指令 [扣除星声:数量]
-            penalty_match = re.search(r'\[扣除星声:(\d+)\]', response_text)
+            # 安全解析LLM指令 - 使用结构化格式防止误触发
+            # 只解析明确以指令前缀开头的标记，避免LLM解释命令格式时误触发
+            penalty_match = re.search(r'(?<![\w\[])(?:\[扣除星声:(\d+)\])', response_text)
             logger.info(f"[on_llm_response] 扣除星声匹配结果: {penalty_match is not None}")
             if penalty_match:
                 penalty_amount = int(penalty_match.group(1))
-                logger.info(f"[on_llm_response] 提取到扣除金额: {penalty_amount}")
-                # 获取用户资产
+                # 上限：单次不超过5000星声或用户总资产的1%（取较小值）
                 user_assets = await self.favor_system.get_user_assets(user_id)
                 user_total = user_assets['total']
-                max_penalty = int(user_total * 0.05)  # 5%资产
-                logger.info(f"[on_llm_response] 用户总资产: {user_total}, 扣除上限: {max_penalty}")
-                
-                # 限制扣除金额
+                max_penalty = min(5000, int(user_total * 0.01))
                 actual_penalty = min(penalty_amount, max_penalty)
-                logger.info(f"[on_llm_response] 实际扣除金额: {actual_penalty}")
                 
                 if actual_penalty > 0:
-                    # 执行扣除
+                    # 原子扣除（带余额检查）
                     async with aiosqlite.connect(self.db_path) as db:
-                        await db.execute(
-                            "UPDATE users SET balance = balance - ? WHERE user_id = ?",
-                            (actual_penalty, user_id)
+                        cursor = await db.execute(
+                            "UPDATE users SET balance = balance - ? WHERE user_id = ? AND balance >= ?",
+                            (actual_penalty, user_id, actual_penalty)
                         )
-                        await db.commit()
-                    
-                    logger.info(f"[好感度系统] AI扣除用户 {user_id} {actual_penalty} 星声")
-                else:
-                    logger.info(f"[on_llm_response] 实际扣除金额为0，跳过执行")
-            
-            # 检查是否包含奖励星声指令 [奖励星声:数量]
-            reward_match = re.search(r'\[奖励星声:(\d+)\]', response_text)
+                        if cursor.rowcount > 0:
+                            await db.commit()
+                            logger.info(f"[好感度系统] AI扣除用户 {user_id} {actual_penalty} 星声")
+                        else:
+                            await db.rollback()
+                            logger.warning(f"[好感度系统] AI扣除用户 {user_id} 失败：余额不足")
+                
+            # 检查是否包含奖励星声指令
+            reward_match = re.search(r'(?<![\w\[])(?:\[奖励星声:(\d+)\])', response_text)
             logger.info(f"[on_llm_response] 奖励星声匹配结果: {reward_match is not None}")
             if reward_match:
                 reward_amount = int(reward_match.group(1))
-                logger.info(f"[on_llm_response] 提取到奖励金额: {reward_amount}")
-                # 获取经济总量
-                total_economy = await self.favor_system.get_total_economy()
-                max_reward = max(10, int(total_economy * 0.0001))  # max(10, 0.01%经济总量)
-                logger.info(f"[on_llm_response] 经济总量: {total_economy}, 奖励上限: {max_reward}")
-                
-                # 限制奖励金额
-                actual_reward = min(reward_amount, max_reward)
-                logger.info(f"[on_llm_response] 实际奖励金额: {actual_reward}")
+                # 上限：单次不超过10000星声
+                actual_reward = min(reward_amount, 10000)
                 
                 if actual_reward > 0:
-                    # 执行奖励
                     async with aiosqlite.connect(self.db_path) as db:
                         await db.execute(
                             "UPDATE users SET balance = balance + ? WHERE user_id = ?",
                             (actual_reward, user_id)
                         )
                         await db.commit()
-                    
                     logger.info(f"[好感度系统] AI奖励用户 {user_id} {actual_reward} 星声")
-                else:
-                    logger.info(f"[on_llm_response] 实际奖励金额为0，跳过执行")
-            
-            # 检查是否包含好感值变化指令 [好感值变化:+数量] 或 [好感值变化:-数量]
-            favor_match = re.search(r'\[好感值变化:([+-]?\d+(?:\.\d+)?)\]', response_text)
+                
+            # 检查是否包含好感值变化指令
+            favor_match = re.search(r'(?<![\w\[])(?:\[好感值变化:([+-]?\d+(?:\.\d+)?)\])', response_text)
             if favor_match:
                 favor_change = float(favor_match.group(1))
-                # 限制变化范围在-10到+10之间
+                # 限制在-10到+10之间
                 favor_change = max(-10, min(10, favor_change))
-                # 四舍五入到整数
                 favor_change = round(favor_change)
                 
                 if favor_change != 0:
-                    # 执行好感值变化
                     async with aiosqlite.connect(self.db_path) as db:
                         await db.execute(
                             "UPDATE users SET favor_value = COALESCE(favor_value, 0) + ? WHERE user_id = ?",
@@ -1910,20 +1930,18 @@ class EconomyPlugin(Star):
                     action = "增加" if favor_change > 0 else "减少"
                     logger.info(f"[好感度系统] AI{action}用户 {user_id} {abs(favor_change)} 点好感值")
             
-            # 检查是否包含关系更新指令 [关系:描述]
-            rel_match = re.search(r'\[关系:([^\]]+)\]', response_text)
+            # 检查是否包含关系更新指令
+            rel_match = re.search(r'(?<![\w\[])(?:\[关系:([^\]]{1,4})\])', response_text)
             logger.info(f"[on_llm_response] 关系匹配结果: {rel_match is not None}")
             if rel_match:
                 new_relationship = rel_match.group(1).strip()
-                logger.info(f"[on_llm_response] 提取到关系描述: {new_relationship}")
-                if new_relationship and len(new_relationship) <= 100:
-                    # 更新关系描述（带CD检查）
+                # 限制1-4个汉字
+                if new_relationship and 1 <= len(new_relationship) <= 4:
                     result = await self.favor_system.update_relationship_desc(user_id, new_relationship)
-                    logger.info(f"[on_llm_response] 更新关系结果: {result}")
                     if result['success']:
                         logger.info(f"[好感度系统] AI更新用户 {user_id} 的关系描述: {new_relationship}")
                     else:
-                        logger.info(f"[好感度系统] AI尝试更新用户 {user_id} 的关系描述失败: {result['message']}")
+                        logger.info(f"[好感度系统] 更新关系失败: {result['message']}")
         except Exception as e:
             logger.error(f"[on_llm_response] 处理异常: {e}")
     
