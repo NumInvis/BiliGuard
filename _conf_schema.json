@@ -1,0 +1,88 @@
+{
+  "admin_ids": {
+    "description": "管理员QQ号列表",
+    "type": "list",
+    "hint": "拥有管理员权限的QQ号，可以执行/授予成就、/重置签到、/新赛季等管理命令",
+    "default": ["1312857963"]
+  },
+  "season_password": {
+    "description": "赛季重置密码",
+    "type": "string",
+    "hint": "执行/新赛季命令时需要输入的密码",
+    "default": "moningningning"
+  },
+  "base_signin_reward": {
+    "description": "基础签到奖励",
+    "type": "int",
+    "hint": "每日基础签到获得的星声数量",
+    "default": 10
+  },
+  "bank_normal_rate": {
+    "description": "银行普通利率",
+    "type": "float",
+    "hint": "普通用户的银行存款日利率（例如0.01表示1%）",
+    "default": 0.01
+  },
+  "bank_vip_rate": {
+    "description": "银行VIP利率",
+    "type": "float",
+    "hint": "持有莫塔里贵宾卡用户的银行存款日利率",
+    "default": 0.015
+  },
+  "bank_withdraw_fee": {
+    "description": "银行取款手续费率",
+    "type": "float",
+    "hint": "取款时扣除的手续费比例（例如0.001表示0.1%）",
+    "default": 0.001
+  },
+  "stock_fee": {
+    "description": "股票交易手续费",
+    "type": "float",
+    "hint": "股票买入卖出时扣除的手续费比例",
+    "default": 0.001
+  },
+  "stock_cooldown": {
+    "description": "股票交易冷却时间(秒)",
+    "type": "int",
+    "hint": "两次股票交易之间的最小间隔时间",
+    "default": 60
+  },
+  "lottery_limit": {
+    "description": "每日占卜次数限制",
+    "type": "int",
+    "hint": "每日最多可以占卜的次数",
+    "default": 6
+  },
+  "current_season": {
+    "description": "当前赛季",
+    "type": "int",
+    "hint": "当前游戏赛季编号",
+    "default": 1
+  },
+  "charity_fee_rate": {
+    "description": "慈善费率",
+    "type": "float",
+    "hint": "转账时扣除的慈善费率",
+    "default": 0.01
+  },
+  "society_cooldown": {
+    "description": "结社加入冷却(小时)",
+    "type": "int",
+    "hint": "加入结社后的冷却时间",
+    "default": 24
+  },
+  "shop_items": {
+    "description": "商店商品配置",
+    "type": "text",
+    "hint": "商店商品的JSON配置，修改后需要重启生效",
+    "default": "{\n  \"占卜券\": {\"price\": 10, \"daily_limit\": 10, \"desc\": \"让卜灵给你占一卦吧！\"},\n  \"莫塔里贵宾卡\": {\"price\": 8888, \"daily_limit\": 1, \"desc\": \"银行日1.5%，取星声免手续费\"},\n  \"花花\": {\"price\": 5, \"daily_limit\": 99, \"desc\": \"给莫宁送一朵花花\"},\n  \"索拉里斯之心\": {\"price\": 88888888, \"daily_limit\": 1, \"desc\": \"从此不会被莫宁宁禁言（也许）\"},\n  \"真理碎片\": {\"price\": 1000000000, \"daily_limit\": 1, \"desc\": \"希望 是无谓的幻象\"},\n  \"期刊论文\": {\"price\": 12345, \"daily_limit\": 1, \"desc\": \"增加莫宁宁10点好感值\"},\n  \"植物奶\": {\"price\": 250, \"daily_limit\": 2, \"desc\": \"增加莫宁宁3点好感值\"},\n  \"神秘糖果\": {\"price\": 3000, \"daily_limit\": 1, \"desc\": \"增加莫宁宁5点好感值\"},\n  \"5090\": {\"price\": 90000, \"daily_limit\": 1, \"desc\": \"增加莫宁宁15点好感值\"},\n  \"莫宁宁的抱枕\": {\"price\": 5000, \"daily_limit\": 1, \"desc\": \"增加莫宁宁8点好感值\"},\n  \"定制蛋糕\": {\"price\": 3000, \"daily_limit\": 1, \"desc\": \"增加莫宁宁6点好感值\"},\n  \"手写信\": {\"price\": 500, \"daily_limit\": 2, \"desc\": \"增加莫宁宁4点好感值\"},\n  \"音乐会门票\": {\"price\": 8000, \"daily_limit\": 1, \"desc\": \"增加莫宁宁1点好感值，并有3%概率获得金色成就\"},\n  \"嘉年华\": {\"price\": 6480, \"daily_limit\": 9, \"desc\": \"增加莫宁宁1点好感值\"}\n}",
+    "editor_mode": true,
+    "editor_language": "json"
+  },
+  "cycle_breaker_users": {
+    "description": "特殊成就用户列表",
+    "type": "list",
+    "hint": "拥有特殊成就的用户QQ号",
+    "default": ["471009846", "2819524649", "2102611814"]
+  }
+}

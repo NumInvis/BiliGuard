@@ -18,6 +18,7 @@ from astrbot.api.event import filter, AstrMessageEvent
 from astrbot.api.star import Context, Star, register
 from astrbot.api.provider import ProviderRequest, LLMResponse
 from astrbot.api import logger
+from astrbot.core.config.astrbot_config import AstrBotConfig
 
 # ============== 配置管理 ==============
 import os
@@ -312,9 +313,28 @@ class DBManager:
 class EconomyPlugin(Star):
     """经济系统主插件"""
     
-    def __init__(self, context: Context):
+    def __init__(self, context: Context, config: AstrBotConfig = None):
         super().__init__(context)
-        self.db_path = os.path.join(os.path.dirname(__file__), "data", "signin.db")
+        self.config = config or {}
+        
+        # 数据目录 - 优先使用规范目录，兼容旧目录
+        plugin_dir = os.path.dirname(os.path.abspath(__file__))
+        legacy_db_path = os.path.join(plugin_dir, "data", "signin.db")
+        
+        # 尝试使用 AstrBot 规范的数据目录
+        try:
+            from astrbot.core.star.star_tools import StarTools
+            data_dir = StarTools.get_data_dir("astrbot_plugin_monningsignin")
+            self.db_path = os.path.join(data_dir, "signin.db")
+            # 如果规范目录不存在数据库但旧目录存在，迁移
+            if not os.path.exists(self.db_path) and os.path.exists(legacy_db_path):
+                import shutil
+                os.makedirs(data_dir, exist_ok=True)
+                shutil.copy2(legacy_db_path, self.db_path)
+                logger.info(f"【经济系统】数据库已迁移到规范目录: {self.db_path}")
+        except Exception:
+            self.db_path = legacy_db_path
+        
         self.db = DBManager(self.db_path)
         
         # 初始化服务
@@ -337,14 +357,31 @@ class EconomyPlugin(Star):
         self.help_commands = HelpCommands()
         
         # 初始化设置管理器（替代运行时修改config.py）
-        plugin_dir = os.path.dirname(os.path.abspath(__file__))
         self.settings_manager = SettingsManager(plugin_dir)
         
         self._initialized = False
         logger.info("【经济系统】插件加载中 v2.0.0")
     
+    @filter.on_astrbot_loaded()
+    async def initialize(self):
+        """插件初始化完成时调用"""
+        await self.db.init()
+        # 授予赛季成就
+        await self.achievement_service.grant_season_achievements()
+        self._initialized = True
+        logger.info("【经济系统】插件初始化完成")
+    
+    async def terminate(self):
+        """插件卸载时清理"""
+        logger.info("【经济系统】插件正在卸载...")
+        # 取消股票后台任务
+        if hasattr(self, 'stock_service') and self.stock_service:
+            await self.stock_service.stop()
+        self._initialized = False
+        logger.info("【经济系统】插件已卸载")
+    
     async def _ensure_db(self):
-        """确保数据库初始化"""
+        """确保数据库初始化（兼容旧逻辑）"""
         if not self._initialized:
             await self.db.init()
             # 授予赛季成就

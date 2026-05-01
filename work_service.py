@@ -25,46 +25,39 @@ class WorkService:
         return CONFIG.WORKS
     
     async def apply_work(self, user_id: str, work_name: str) -> dict:
-        """应聘工作"""
+        """应聘工作 - 使用事务防止竞态条件"""
         if work_name not in CONFIG.WORKS:
             return {"success": False, "message": f"职业不存在！可选：{', '.join(CONFIG.WORKS.keys())}"}
         
         config = CONFIG.WORKS[work_name]
         price = config['price']
         
-        # 检查余额
-        async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(
-                "SELECT balance FROM users WHERE user_id = ?",
-                (user_id,)
-            )
-            row = await cursor.fetchone()
-            if not row:
-                return {"success": False, "message": "用户不存在"}
-            
-            try:
-                balance = int(row[0]) if row[0] else 0
-            except (ValueError, TypeError):
-                balance = 0
-            
-            if balance < price:
-                return {"success": False, "message": f"星声不足！需要{format_num(price)}星声"}
-        
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         
         async with aiosqlite.connect(self.db_path) as db:
-            await db.execute(
-                "UPDATE users SET balance = balance - ? WHERE user_id = ?",
-                (price, user_id)
-            )
-            await db.execute(
-                """INSERT INTO user_work (user_id, work_name, start_time, last_claim_time, total_earned)
-                   VALUES (?, ?, ?, ?, 0)
-                   ON CONFLICT(user_id) DO UPDATE SET 
-                   work_name = ?, start_time = ?, last_claim_time = ?, total_earned = 0""",
-                (user_id, work_name, now, now, work_name, now, now)
-            )
-            await db.commit()
+            await db.execute("BEGIN IMMEDIATE")
+            try:
+                # 原子扣款：检查余额并扣款在同一语句中
+                cursor = await db.execute(
+                    "UPDATE users SET balance = balance - ? WHERE user_id = ? AND balance >= ?",
+                    (price, user_id, price)
+                )
+                
+                if cursor.rowcount == 0:
+                    await db.rollback()
+                    return {"success": False, "message": f"星声不足！需要{format_num(price)}星声"}
+                
+                await db.execute(
+                    """INSERT INTO user_work (user_id, work_name, start_time, last_claim_time, total_earned)
+                       VALUES (?, ?, ?, ?, 0)
+                       ON CONFLICT(user_id) DO UPDATE SET 
+                       work_name = ?, start_time = ?, last_claim_time = ?, total_earned = 0""",
+                    (user_id, work_name, now, now, work_name, now, now)
+                )
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                raise
         
         return {
             "success": True,
@@ -114,60 +107,66 @@ class WorkService:
         }
     
     async def claim_salary(self, user_id: str) -> dict:
-        """领取工资"""
+        """领取工资 - 使用事务防止重复领取"""
         async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(
-                "SELECT work_name, last_claim_time FROM user_work WHERE user_id = ?",
-                (user_id,)
-            )
-            row = await cursor.fetchone()
-        
-        if not row:
-            return {"success": False, "message": "你还没有工作！发送 /找工作 查看职位"}
-        
-        work_name, last_claim_str = row
-        config = CONFIG.WORKS.get(work_name, {})
-        
-        try:
-            last_time = datetime.strptime(last_claim_str, "%Y-%m-%d %H:%M:%S")
-            now = datetime.now()
-            hours = int((now - last_time).total_seconds() // 3600)
-        except:
-            hours = 0
-        
-        if hours <= 0:
-            return {"success": False, "message": "工作未满1小时，暂无工资可领"}
-        
-        # 计算工资
-        total_earnings = 0
-        min_pay = int(config.get('min', 0))
-        max_pay = int(config.get('max', 0))
-        for _ in range(hours):
-            hourly = random.randint(min_pay, max_pay)
-            total_earnings += hourly
-        
-        now_str = now.strftime("%Y-%m-%d %H:%M:%S")
-        
-        async with aiosqlite.connect(self.db_path) as db:
-            await db.execute(
-                "UPDATE users SET balance = balance + ? WHERE user_id = ?",
-                (total_earnings, user_id)
-            )
-            await db.execute(
-                """UPDATE user_work 
-                   SET last_claim_time = ?, total_earned = total_earned + ?
-                   WHERE user_id = ?""",
-                (now_str, total_earnings, user_id)
-            )
-            await db.commit()
-            
-            # 获取新余额
-            cursor = await db.execute(
-                "SELECT balance FROM users WHERE user_id = ?",
-                (user_id,)
-            )
-            row = await cursor.fetchone()
-            new_balance = int(row[0]) if row and row[0] else 0
+            await db.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = await db.execute(
+                    "SELECT work_name, last_claim_time FROM user_work WHERE user_id = ?",
+                    (user_id,)
+                )
+                row = await cursor.fetchone()
+                
+                if not row:
+                    await db.rollback()
+                    return {"success": False, "message": "你还没有工作！发送 /找工作 查看职位"}
+                
+                work_name, last_claim_str = row
+                config = CONFIG.WORKS.get(work_name, {})
+                
+                try:
+                    last_time = datetime.strptime(last_claim_str, "%Y-%m-%d %H:%M:%S")
+                    now = datetime.now()
+                    hours = int((now - last_time).total_seconds() // 3600)
+                except:
+                    hours = 0
+                
+                if hours <= 0:
+                    await db.rollback()
+                    return {"success": False, "message": "工作未满1小时，暂无工资可领"}
+                
+                # 计算工资
+                total_earnings = 0
+                min_pay = int(config.get('min', 0))
+                max_pay = int(config.get('max', 0))
+                for _ in range(hours):
+                    hourly = random.randint(min_pay, max_pay)
+                    total_earnings += hourly
+                
+                now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+                
+                await db.execute(
+                    "UPDATE users SET balance = balance + ? WHERE user_id = ?",
+                    (total_earnings, user_id)
+                )
+                await db.execute(
+                    """UPDATE user_work 
+                       SET last_claim_time = ?, total_earned = total_earned + ?
+                       WHERE user_id = ?""",
+                    (now_str, total_earnings, user_id)
+                )
+                await db.commit()
+                
+                # 获取新余额
+                cursor = await db.execute(
+                    "SELECT balance FROM users WHERE user_id = ?",
+                    (user_id,)
+                )
+                row = await cursor.fetchone()
+                new_balance = int(row[0]) if row and row[0] else 0
+            except Exception:
+                await db.rollback()
+                raise
         
         return {
             "success": True,

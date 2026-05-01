@@ -160,69 +160,64 @@ class StockService:
         return stock_list
     
     async def buy_stock(self, user_id: str, stock_name: str, quantity: float) -> dict:
-        """买入股票"""
+        """买入股票 - 使用事务防止竞态条件"""
         if quantity <= 0:
             return {"success": False, "message": "数量必须大于0"}
         
         async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(
-                "SELECT current_price FROM stock_prices WHERE stock_name = ? AND delisted = 0",
-                (stock_name,)
-            )
-            row = await cursor.fetchone()
-            
-            if not row:
-                return {"success": False, "message": "股票不存在或已退市"}
-            
-            price = row[0]
-            
-            # 大额交易影响价格
-            if quantity > 10000:
-                # 每10000股价格上涨0.5%
-                price_increase = min(0.1, quantity / 10000 * 0.005)
-                price = price * (1 + price_increase)
-                # 更新股票价格
-                await db.execute(
-                    "UPDATE stock_prices SET current_price = ? WHERE stock_name = ?",
-                    (price, stock_name)
-                )
-            
-            total_cost = int(price * quantity)
-            
-            # 检查余额
-            cursor = await db.execute(
-                "SELECT balance FROM users WHERE user_id = ?",
-                (user_id,)
-            )
-            row = await cursor.fetchone()
-            if not row:
-                return {"success": False, "message": "用户不存在"}
-            
+            await db.execute("BEGIN IMMEDIATE")
             try:
-                balance = int(row[0]) if row[0] else 0
-            except (ValueError, TypeError):
-                balance = 0
-            
-            if balance < total_cost:
-                return {"success": False, "message": f"余额不足！需要{format_num(total_cost)}星声"}
-            
-            now = now_str()
-            
-            await db.execute(
-                "UPDATE users SET balance = balance - ? WHERE user_id = ?",
-                (total_cost, user_id)
-            )
-            await db.execute(
-                """INSERT INTO stock_holdings 
-                    (user_id, stock_name, quantity, buy_price, buy_time, remaining, last_dividend_date)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (user_id, stock_name, quantity, price, now, quantity, today_str())
-            )
-            
-            # 检查是否成为控股股东
-            await self._check_controlling_shareholder(db, user_id, stock_name)
-            
-            await db.commit()
+                cursor = await db.execute(
+                    "SELECT current_price FROM stock_prices WHERE stock_name = ? AND delisted = 0",
+                    (stock_name,)
+                )
+                row = await cursor.fetchone()
+                
+                if not row:
+                    await db.rollback()
+                    return {"success": False, "message": "股票不存在或已退市"}
+                
+                price = row[0]
+                
+                # 大额交易影响价格
+                if quantity > 10000:
+                    # 每10000股价格上涨0.5%
+                    price_increase = min(0.1, quantity / 10000 * 0.005)
+                    price = price * (1 + price_increase)
+                    # 更新股票价格
+                    await db.execute(
+                        "UPDATE stock_prices SET current_price = ? WHERE stock_name = ?",
+                        (price, stock_name)
+                    )
+                
+                total_cost = int(price * quantity)
+                
+                # 原子扣款：检查余额并扣款在同一语句中
+                cursor = await db.execute(
+                    "UPDATE users SET balance = balance - ? WHERE user_id = ? AND balance >= ?",
+                    (total_cost, user_id, total_cost)
+                )
+                
+                if cursor.rowcount == 0:
+                    await db.rollback()
+                    return {"success": False, "message": f"余额不足！需要{format_num(total_cost)}星声"}
+                
+                now = now_str()
+                
+                await db.execute(
+                    """INSERT INTO stock_holdings 
+                        (user_id, stock_name, quantity, buy_price, buy_time, remaining, last_dividend_date)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    (user_id, stock_name, quantity, price, now, quantity, today_str())
+                )
+                
+                # 检查是否成为控股股东
+                await self._check_controlling_shareholder(db, user_id, stock_name)
+                
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                raise
         
         return {
             "success": True,
@@ -233,77 +228,85 @@ class StockService:
         }
     
     async def sell_stock(self, user_id: str, stock_name: str, want_sell: float) -> dict:
-        """卖出股票"""
+        """卖出股票 - 使用事务防止竞态条件"""
         if want_sell <= 0:
             return {"success": False, "message": "数量必须大于0"}
         
         async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(
-                "SELECT current_price FROM stock_prices WHERE stock_name = ? AND delisted = 0",
-                (stock_name,)
-            )
-            row = await cursor.fetchone()
-            
-            if not row:
-                return {"success": False, "message": "股票不存在或已退市"}
-            
-            price = row[0]
-            
-            # 大额交易影响价格
-            if want_sell > 10000:
-                # 每10000股价格下跌0.5%
-                price_decrease = min(0.1, want_sell / 10000 * 0.005)
-                price = price * (1 - price_decrease)
-                # 更新股票价格
-                await db.execute(
-                    "UPDATE stock_prices SET current_price = ? WHERE stock_name = ?",
-                    (price, stock_name)
+            await db.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = await db.execute(
+                    "SELECT current_price FROM stock_prices WHERE stock_name = ? AND delisted = 0",
+                    (stock_name,)
                 )
-            
-            # 获取可卖持仓
-            cursor = await db.execute(
-                """SELECT id, remaining, buy_price FROM stock_holdings
-                   WHERE user_id = ? AND stock_name = ? AND remaining > 0
-                   ORDER BY buy_time ASC""",
-                (user_id, stock_name)
-            )
-            holdings = await cursor.fetchall()
-            
-            if not holdings:
-                return {"success": False, "message": "你没有该股票持仓"}
-            
-            total_available = sum(h[1] for h in holdings)
-            if total_available < want_sell:
-                return {"success": False, "message": f"可卖数量不足！可卖：{total_available}股"}
-            
-            # 计算卖出金额
-            sell_amount = int(price * want_sell)
-            fee = max(1, int(sell_amount * 0.001))
-            net_amount = sell_amount - fee
-            
-            # 扣减持仓
-            remaining_to_sell = want_sell
-            for holding_id, hold_qty, buy_price in holdings:
-                if remaining_to_sell <= 0:
-                    break
-                sell_from_this = min(remaining_to_sell, hold_qty)
-                new_remaining = hold_qty - sell_from_this
-                await db.execute(
-                    "UPDATE stock_holdings SET remaining = ? WHERE id = ?",
-                    (new_remaining, holding_id)
+                row = await cursor.fetchone()
+                
+                if not row:
+                    await db.rollback()
+                    return {"success": False, "message": "股票不存在或已退市"}
+                
+                price = row[0]
+                
+                # 大额交易影响价格
+                if want_sell > 10000:
+                    # 每10000股价格下跌0.5%
+                    price_decrease = min(0.1, want_sell / 10000 * 0.005)
+                    price = price * (1 - price_decrease)
+                    # 更新股票价格
+                    await db.execute(
+                        "UPDATE stock_prices SET current_price = ? WHERE stock_name = ?",
+                        (price, stock_name)
+                    )
+                
+                # 获取可卖持仓（在事务中锁定）
+                cursor = await db.execute(
+                    """SELECT id, remaining, buy_price FROM stock_holdings
+                       WHERE user_id = ? AND stock_name = ? AND remaining > 0
+                       ORDER BY buy_time ASC""",
+                    (user_id, stock_name)
                 )
-                remaining_to_sell -= sell_from_this
-            
-            # 加钱
-            await db.execute(
-                "UPDATE users SET balance = balance + ? WHERE user_id = ?",
-                (net_amount, user_id)
-            )
-            
-            # 检查是否失去控股股东地位
-            await self._check_controlling_shareholder(db, user_id, stock_name)
-            
-            await db.commit()
+                holdings = await cursor.fetchall()
+                
+                if not holdings:
+                    await db.rollback()
+                    return {"success": False, "message": "你没有该股票持仓"}
+                
+                total_available = sum(h[1] for h in holdings)
+                if total_available < want_sell:
+                    await db.rollback()
+                    return {"success": False, "message": f"可卖数量不足！可卖：{total_available}股"}
+                
+                # 计算卖出金额
+                sell_amount = int(price * want_sell)
+                fee = max(1, int(sell_amount * 0.001))
+                net_amount = sell_amount - fee
+                
+                # 扣减持仓
+                remaining_to_sell = want_sell
+                for holding_id, hold_qty, buy_price in holdings:
+                    if remaining_to_sell <= 0:
+                        break
+                    sell_from_this = min(remaining_to_sell, hold_qty)
+                    new_remaining = hold_qty - sell_from_this
+                    await db.execute(
+                        "UPDATE stock_holdings SET remaining = ? WHERE id = ?",
+                        (new_remaining, holding_id)
+                    )
+                    remaining_to_sell -= sell_from_this
+                
+                # 加钱
+                await db.execute(
+                    "UPDATE users SET balance = balance + ? WHERE user_id = ?",
+                    (net_amount, user_id)
+                )
+                
+                # 检查是否失去控股股东地位
+                await self._check_controlling_shareholder(db, user_id, stock_name)
+                
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                raise
         
         return {
             "success": True,
