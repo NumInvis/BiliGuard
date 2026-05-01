@@ -281,6 +281,19 @@ class DBManager:
                 await db.execute("ALTER TABLE user_relationship ADD COLUMN next_update_time TEXT")
                 logger.info("[数据库迁移] 已添加 next_update_time 列到 user_relationship 表")
             
+            # 创建公告表
+            await db.execute("""
+                CREATE TABLE IF NOT EXISTS announcements (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    author_id TEXT NOT NULL,
+                    author_name TEXT,
+                    publish_time TEXT NOT NULL,
+                    is_broadcast INTEGER DEFAULT 0
+                )
+            """)
+            
             # 创建常用索引
             await db.execute("CREATE INDEX IF NOT EXISTS idx_inventory_user ON inventory(user_id)")
             await db.execute("CREATE INDEX IF NOT EXISTS idx_lottery_user_date ON lottery_log(user_id, date)")
