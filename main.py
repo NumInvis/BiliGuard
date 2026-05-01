@@ -40,7 +40,7 @@ from achievement_service import AchievementService
 from charity_service import CharityService
 from favor_system import FavorSystem
 from db_manager import DatabaseManager
-from utils import today_str, now_str, mask_id, format_num
+from utils import today_str, now_str, mask_id, format_num, safe_int
 from help_commands import HelpCommands
 from settings_manager import SettingsManager
 
@@ -353,59 +353,38 @@ class EconomyPlugin(Star):
     
     # ============== 用户基础功能 ==============
     async def _get_user(self, user_id: str) -> Dict:
-        """获取或创建用户"""
+        """获取或创建用户 - 使用user_repository"""
+        return await self.user_repo.get_or_create(user_id)
+    
+    async def _get_user_safe(self, user_id: str) -> Dict:
+        """安全获取用户（不自动创建）"""
         async with aiosqlite.connect(self.db_path) as db:
             cursor = await db.execute(
-                "SELECT * FROM users WHERE user_id = ?", (user_id,)
+                """SELECT user_id, balance, bank_balance, last_signin_date, 
+                          consecutive_days, bank_last_date, favor_value 
+                   FROM users WHERE user_id = ?""",
+                (user_id,)
             )
             row = await cursor.fetchone()
             
             if row:
-                # 安全转换数值字段
-                # 列顺序: user_id(0), balance(1), bank_balance(2), last_signin_date(3), 
-                #         consecutive_days(4), bank_last_date(5), favor_value(6)
-                try:
-                    balance = int(row[1]) if len(row) > 1 and row[1] else 0
-                except (ValueError, TypeError):
-                    balance = 0
-                try:
-                    bank_balance = int(row[2]) if len(row) > 2 and row[2] else 0
-                except (ValueError, TypeError):
-                    bank_balance = 0
-                try:
-                    last_signin_date = row[3] if len(row) > 3 else None
-                except:
-                    last_signin_date = None
-                try:
-                    consecutive = int(row[4]) if len(row) > 4 and row[4] else 0
-                except (ValueError, TypeError):
-                    consecutive = 0
-                # favor_value 现在是第7列 (index 6)
-                try:
-                    favor_value = int(row[6]) if len(row) > 6 and row[6] else 0
-                except (ValueError, TypeError):
-                    favor_value = 0
                 return {
                     "user_id": row[0],
-                    "balance": balance,
-                    "bank_balance": bank_balance,
-                    "last_signin_date": last_signin_date,
-                    "consecutive_days": consecutive,
-                    "favor_value": favor_value
+                    "balance": safe_int(row[1]),
+                    "bank_balance": safe_int(row[2]),
+                    "last_signin_date": row[3],
+                    "consecutive_days": safe_int(row[4]),
+                    "bank_last_date": row[5],
+                    "favor_value": safe_int(row[6])
                 }
             else:
-                # 如果用户不存在，创建用户
-                await db.execute(
-                    "INSERT INTO users (user_id) VALUES (?)", (user_id,)
-                )
-                await db.commit()
-                
                 return {
                     "user_id": user_id,
                     "balance": 0,
                     "bank_balance": 0,
                     "last_signin_date": None,
                     "consecutive_days": 0,
+                    "bank_last_date": None,
                     "favor_value": 0
                 }
     
