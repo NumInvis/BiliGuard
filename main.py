@@ -42,6 +42,7 @@ from favor_system import FavorSystem
 from db_manager import DatabaseManager
 from utils import today_str, now_str, mask_id, format_num
 from help_commands import HelpCommands
+from settings_manager import SettingsManager
 
 # ============== 数据库管理器 ==============
 class DBManager:
@@ -334,6 +335,10 @@ class EconomyPlugin(Star):
         
         # 初始化帮助命令
         self.help_commands = HelpCommands()
+        
+        # 初始化设置管理器（替代运行时修改config.py）
+        plugin_dir = os.path.dirname(os.path.abspath(__file__))
+        self.settings_manager = SettingsManager(plugin_dir)
         
         self._initialized = False
         logger.info("【经济系统】插件加载中 v2.0.0")
@@ -844,14 +849,14 @@ class EconomyPlugin(Star):
             return
         
         password = args[1]
-        if password != CONFIG.SEASON_PASSWORD:
+        if password != self.settings_manager.get_season_password():
             yield event.plain_result("❌ 密码错误！")
             return
         
         await self._ensure_db()
         
         # 开始新赛季
-        new_season = CONFIG.CURRENT_SEASON + 1
+        new_season = self.settings_manager.get_current_season() + 1
         
         async with aiosqlite.connect(self.db_path) as db:
             # 清空抽卡资源
@@ -880,17 +885,8 @@ class EconomyPlugin(Star):
             
             await db.commit()
         
-        # 更新配置文件中的赛季数
-        config_content = ""
-        with open("config.py", "r", encoding="utf-8") as f:
-            config_content = f.read()
-        
-        # 替换赛季数
-        import re
-        config_content = re.sub(r"CURRENT_SEASON = \d+", f"CURRENT_SEASON = {new_season}", config_content)
-        
-        with open("config.py", "w", encoding="utf-8") as f:
-            f.write(config_content)
+        # 使用settings_manager更新赛季数（替代运行时修改config.py）
+        self.settings_manager.set_current_season(new_season)
         
         yield event.plain_result(f"❌ 新赛季开启成功！现在是 S{new_season} 赛季\n\n" +
                                "🏆 赛季重置内容：\n" +
