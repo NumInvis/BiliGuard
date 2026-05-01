@@ -2271,57 +2271,62 @@ class EconomyPlugin(Star):
         daily_limit = item_info.get("daily_limit", 0)
         total_price = price * quantity
         
-        # 检查用户余额
-        user = await self._get_user(user_id)
-        if user['balance'] < total_price:
-            yield event.plain_result(f"❌ 余额不足！需要 {format_num(total_price)} 星声，当前余额 {format_num(user['balance'])} 星声")
-            return
-        
-        # 检查每日限购
-        if daily_limit > 0:
-            async with aiosqlite.connect(self.db_path) as db:
-                cursor = await db.execute(
-                    "SELECT COALESCE(SUM(count), 0) FROM purchase_log WHERE user_id = ? AND item_name = ? AND purchase_date = ?",
-                    (user_id, item_name, today_str())
-                )
-                row = await cursor.fetchone()
-                purchased_today = row[0] if row else 0
-                
-                if purchased_today + quantity > daily_limit:
-                    remaining = daily_limit - purchased_today
-                    yield event.plain_result(f"❌ 今日购买次数已达上限！还可购买 {remaining} 个")
-                    return
-        
-        # 扣除星声
+        # 使用事务保护整个赠送流程
         async with aiosqlite.connect(self.db_path) as db:
-            await db.execute(
-                "UPDATE users SET balance = balance - ? WHERE user_id = ?",
-                (total_price, user_id)
-            )
-            
-            # 记录购买日志
-            await db.execute(
-                "INSERT OR REPLACE INTO purchase_log (user_id, item_name, purchase_date, count) VALUES (?, ?, ?, COALESCE((SELECT count FROM purchase_log WHERE user_id = ? AND item_name = ? AND purchase_date = ?), 0) + ?)",
-                (user_id, item_name, today_str(), user_id, item_name, today_str(), quantity)
-            )
-            
-            # 直接使用：增加好感值
-            favor_increase = favor_items[item_name] * quantity
-            await db.execute(
-                "UPDATE users SET favor_value = favor_value + ? WHERE user_id = ?",
-                (favor_increase, user_id)
-            )
-            
-            # 音乐会门票特殊效果：3%概率获得金色成就
-            achievement_msg = ""
-            if item_name == "音乐会门票":
-                if random.random() < 0.03:  # 3%概率
-                    # 授予金色成就：形同陌路
-                    achievement_id = "golden_stranger"
-                    await self.achievement_service.grant_achievement_with_db(db, user_id, achievement_id)
-                    achievement_msg = "\n🎁 恭喜获得金色成就：形同陌路"
-            
-            await db.commit()
+            await db.execute("BEGIN IMMEDIATE")
+            try:
+                # 原子扣款：检查余额并扣款
+                cursor = await db.execute(
+                    "UPDATE users SET balance = balance - ? WHERE user_id = ? AND balance >= ?",
+                    (total_price, user_id, total_price)
+                )
+                
+                if cursor.rowcount == 0:
+                    await db.rollback()
+                    yield event.plain_result(f"❌ 余额不足！需要 {format_num(total_price)} 星声")
+                    return
+                
+                # 检查每日限购（在事务中）
+                if daily_limit > 0:
+                    cursor = await db.execute(
+                        "SELECT COALESCE(SUM(count), 0) FROM purchase_log WHERE user_id = ? AND item_name = ? AND purchase_date = ?",
+                        (user_id, item_name, today_str())
+                    )
+                    row = await cursor.fetchone()
+                    purchased_today = row[0] if row else 0
+                    
+                    if purchased_today + quantity > daily_limit:
+                        await db.rollback()
+                        remaining = daily_limit - purchased_today
+                        yield event.plain_result(f"❌ 今日购买次数已达上限！还可购买 {remaining} 个")
+                        return
+                
+                # 记录购买日志
+                await db.execute(
+                    "INSERT OR REPLACE INTO purchase_log (user_id, item_name, purchase_date, count) VALUES (?, ?, ?, COALESCE((SELECT count FROM purchase_log WHERE user_id = ? AND item_name = ? AND purchase_date = ?), 0) + ?)",
+                    (user_id, item_name, today_str(), user_id, item_name, today_str(), quantity)
+                )
+                
+                # 直接使用：增加好感值
+                favor_increase = favor_items[item_name] * quantity
+                await db.execute(
+                    "UPDATE users SET favor_value = favor_value + ? WHERE user_id = ?",
+                    (favor_increase, user_id)
+                )
+                
+                # 音乐会门票特殊效果：3%概率获得金色成就
+                achievement_msg = ""
+                if item_name == "音乐会门票":
+                    if random.random() < 0.03:  # 3%概率
+                        # 授予金色成就：形同陌路
+                        achievement_id = "golden_stranger"
+                        await self.achievement_service.grant_achievement_with_db(db, user_id, achievement_id)
+                        achievement_msg = "\n🎁 恭喜获得金色成就：形同陌路"
+                
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                raise
         
         yield event.plain_result(
             f"⛔ 赠送成功！\n"

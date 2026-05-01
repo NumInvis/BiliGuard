@@ -51,7 +51,7 @@ class SocietyService:
         }
     
     async def join_society(self, user_id: str, society_name: str) -> dict:
-        """加入结社"""
+        """加入结社 - 使用事务防止竞态条件"""
         if society_name not in CONFIG.SOCIETIES:
             return {"success": False, "message": f"结社不存在！可选：{', '.join(CONFIG.SOCIETIES.keys())}"}
         
@@ -59,27 +59,35 @@ class SocietyService:
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         
         async with aiosqlite.connect(self.db_path) as db:
-            # 检查冷却
-            cursor = await db.execute(
-                "SELECT last_change_time FROM user_society WHERE user_id = ?",
-                (user_id,)
-            )
-            row = await cursor.fetchone()
-            
-            if row and row[0]:
-                last_change = datetime.strptime(row[0], "%Y-%m-%d %H:%M:%S")
-                if (datetime.now() - last_change).total_seconds() < CONFIG.SOCIETY_COOLDOWN * 3600:
-                    remaining = int((CONFIG.SOCIETY_COOLDOWN * 3600 - (datetime.now() - last_change).total_seconds()) / 60)
-                    return {"success": False, "message": f"⏳ 冷却中！还需 {remaining} 分钟才能更换结社"}
-            
-            await db.execute(
-                """INSERT INTO user_society (user_id, society_name, join_time, last_change_time)
-                   VALUES (?, ?, ?, ?)
-                   ON CONFLICT(user_id) DO UPDATE SET 
-                   society_name = ?, join_time = ?, last_change_time = ?""",
-                (user_id, society_name, now, now, society_name, now, now)
-            )
-            await db.commit()
+            await db.execute("BEGIN IMMEDIATE")
+            try:
+                # 检查冷却（在事务中锁定记录）
+                cursor = await db.execute(
+                    "SELECT last_change_time FROM user_society WHERE user_id = ?",
+                    (user_id,)
+                )
+                row = await cursor.fetchone()
+                
+                if row and row[0]:
+                    last_change = datetime.strptime(row[0], "%Y-%m-%d %H:%M:%S")
+                    cooldown_seconds = CONFIG.SOCIETY_COOLDOWN * 3600
+                    elapsed = (datetime.now() - last_change).total_seconds()
+                    if elapsed < cooldown_seconds:
+                        remaining = int((cooldown_seconds - elapsed) / 60)
+                        await db.rollback()
+                        return {"success": False, "message": f"⏳ 冷却中！还需 {remaining} 分钟才能更换结社"}
+                
+                await db.execute(
+                    """INSERT INTO user_society (user_id, society_name, join_time, last_change_time)
+                       VALUES (?, ?, ?, ?)
+                       ON CONFLICT(user_id) DO UPDATE SET 
+                       society_name = ?, join_time = ?, last_change_time = ?""",
+                    (user_id, society_name, now, now, society_name, now, now)
+                )
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                raise
         
         return {
             "success": True,
