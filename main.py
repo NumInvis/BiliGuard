@@ -44,6 +44,7 @@ from db_manager import DatabaseManager
 from utils import today_str, now_str, mask_id, format_num, safe_int
 from help_commands import HelpCommands
 from settings_manager import SettingsManager
+from user_repository import UserRepository
 
 # ============== 数据库管理器 ==============
 class DBManager:
@@ -353,6 +354,9 @@ class EconomyPlugin(Star):
         self.favor_system = FavorSystem(self.db_path)
         self.db_manager = DatabaseManager(self.db_path)
         
+        # 初始化用户仓库
+        self.user_repo = UserRepository(self.db_path)
+        
         # 初始化帮助命令
         self.help_commands = HelpCommands()
         
@@ -600,7 +604,7 @@ class EconomyPlugin(Star):
         achievement_msg = ""
         if new_achievements:
             achievement_msg = "\n" + "\n".join([
-                f"🎁 【新成就】{a['emoji']} {a['name']}\n   📝 {a['desc']}"
+                f"🏆 【新成就】{a['emoji']} {a['name']}\n   📝 {a['desc']}"
                 for a in new_achievements
             ])
         
@@ -798,11 +802,11 @@ class EconomyPlugin(Star):
                 tarot_msg = f"\n═══════════════════\n🔮 今日塔罗：【{card}】\n{desc}{effect_msg}"
         
         # 构建消息
-        wealth_icon = "🎁" if percentile < 0.1 else "🎁" if percentile < 0.5 else "🎁"
+        wealth_icon = "💎" if percentile < 0.1 else "💰" if percentile < 0.5 else "👛"
         
         lines = [
             f"⛔ 签到成功！{wealth_icon} 财富排名：第{rank}名（前{int(percentile*100)}%）",
-            f"�� 基础：{signin_result['base']}星声（低保加成{int(percentile*100)}%）",
+            f"✨ 基础：{signin_result['base']}星声（低保加成{int(percentile*100)}%）",
             f"🔥 连续加成：{signin_result['bonus']}星声（{signin_result['consecutive_days']}天×{1 + (percentile * 0.5):.1f}倍）"
         ]
         
@@ -813,7 +817,7 @@ class EconomyPlugin(Star):
         
         # 彩色成就：每日签到额外好感值
         if signin_result.get('signin_favor_bonus', 0) > 0:
-            lines.append(f"�� 彩色成就加成：+{signin_result['signin_favor_bonus']}好感值")
+            lines.append(f"✨ 彩色成就加成：+{signin_result['signin_favor_bonus']}好感值")
         
         lines.append(f"🏆 赛季：S{CONFIG.CURRENT_SEASON}")
         
@@ -828,7 +832,7 @@ class EconomyPlugin(Star):
         lines.extend([
             "═══════════════════",
             f"💰 共计：{total}星声",
-            f"�� 余额：{format_num(new_balance)}星声"
+            f"✨ 余额：{format_num(new_balance)}星声"
         ])
         
         if tarot_msg:
@@ -911,7 +915,7 @@ class EconomyPlugin(Star):
                                "- 清空所有用户的股票持仓\n" +
                                "- 清空所有用户的工作状态\n" +
                                "- 清空所有用户的背包物品\n\n" +
-                               "🎁 发放成就：\n" +
+                               "🎊 发放成就：\n" +
                                f"- 给所有用户发放金色成就 \"S{new_season-1}先行者\"\n\n" +
                                "📌 保留内容：\n" +
                                "- 连续签到天数\n" +
@@ -929,7 +933,7 @@ class EconomyPlugin(Star):
         
         args = event.get_message_text().split()
         if len(args) < 2:
-            yield event.plain_result("�� 用法：/admin <子命令> [参数]")
+            yield event.plain_result("✨ 用法：/admin <子命令> [参数]")
             return
         
         subcommand = args[1]
@@ -937,7 +941,7 @@ class EconomyPlugin(Star):
         # 处理商店相关命令
         if subcommand == "shop":
             if len(args) < 3:
-                yield event.plain_result("�� 用法：/admin shop <add/remove/edit> [参数]")
+                yield event.plain_result("✨ 用法：/admin shop <add/remove/edit> [参数]")
                 return
             
             shop_cmd = args[2]
@@ -945,7 +949,7 @@ class EconomyPlugin(Star):
             # 上架新商品
             if shop_cmd == "add":
                 if len(args) < 7:
-                    yield event.plain_result("�� 用法：/admin shop add <商品名> <价格> <每日限购> <好感值> <描述>")
+                    yield event.plain_result("✨ 用法：/admin shop add <商品名> <价格> <每日限购> <好感值> <描述>")
                     return
                 
                 item_name = args[3]
@@ -989,7 +993,7 @@ class EconomyPlugin(Star):
             # 下架商品
             elif shop_cmd == "remove":
                 if len(args) < 4:
-                    yield event.plain_result("�� 用法：/admin shop remove <商品名>")
+                    yield event.plain_result("✨ 用法：/admin shop remove <商品名>")
                     return
                 
                 item_name = args[3]
@@ -1013,7 +1017,7 @@ class EconomyPlugin(Star):
             # 修改商品属性
             elif shop_cmd == "edit":
                 if len(args) < 5:
-                    yield event.plain_result("�� 用法：/admin shop edit <商品名> <属性> <值>")
+                    yield event.plain_result("✨ 用法：/admin shop edit <商品名> <属性> <值>")
                     return
                 
                 item_name = args[3]
@@ -1215,7 +1219,7 @@ class EconomyPlugin(Star):
             yield event.plain_result("📭 暂无资产数据")
             return
         
-        medals = ["🎁", "🎁", "🎁", "4🎁", "5🎁", "6🎁", "7🎁", "8🎁", "9🎁", "🎁"]
+        medals = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
         lines = ["🏆 资产排行榜 Top 10", "═══════════════════"]
         
         for i, (uid, total) in enumerate(sorted_assets[:10]):
@@ -1229,7 +1233,7 @@ class EconomyPlugin(Star):
             
             lines.append(f"{medal} 🎁 {name_display}")
             lines.append(f"   💰 总资产：{format_num(total)} 星声")
-            lines.append(f"   🎁 {format_num(cash)} | 🎁 {format_num(bank)} | 🎁 {format_num(stock)}")
+            lines.append(f"   💵 {format_num(cash)} | 🏦 {format_num(bank)} | 📈 {format_num(stock)}")
             if i < 9:
                 lines.append("")
         
@@ -1336,7 +1340,7 @@ class EconomyPlugin(Star):
             f"💵 人均资产：{format_num(int(latest[3]))} 星声",
             f"📉 基尼系数：{gini:.3f}",
             "",
-            "�� 近7天详细数据：",
+            "✨ 近7天详细数据：",
             "日期　　| 总资产　　　　| 玩家数 | 人均",
             "────────┼───────────────┼────────┼──────────"
         ]
@@ -1462,7 +1466,7 @@ class EconomyPlugin(Star):
             return
         
         lines = ["💕 好感度排行榜 Top 10", "═══════════════════"]
-        medals = ["🎁", "🎁", "🎁", "4🎁", "5🎁", "6🎁", "7🎁", "8🎁", "9🎁", "🎁"]
+        medals = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
         
         # 获取所有用户的关系描述
         async with aiosqlite.connect(self.db_path) as db:
@@ -1560,11 +1564,11 @@ class EconomyPlugin(Star):
                 lines.append(f"   🎁 {obtain_time}")
                 lines.append("")
         else:
-            lines.append("🎁 暂未获得任何成就")
+            lines.append("📭 暂未获得任何成就")
         
         lines.extend([
             "═══════════════════",
-            f"🎁 已获得：{obtained_count}/{total_count}",
+            f"📊 已获得：{obtained_count}/{total_count}",
             "✅ 完成各种任务可以获得成就，成就永久保存"
         ])
         
@@ -1599,7 +1603,7 @@ class EconomyPlugin(Star):
             
             if achievements:
                 # 按稀有度分类
-                rarity_emojis = {"blue": "🎁", "purple": "🎁", "gold": "🎁", "colorful": "🎁"}
+                rarity_emojis = {"blue": "🔵", "purple": "🟣", "gold": "🟡", "colorful": "🌈"}
                 rarity_counts = {"blue": 0, "purple": 0, "gold": 0, "colorful": 0}
                 
                 for aid in achievements:
@@ -1635,7 +1639,7 @@ class EconomyPlugin(Star):
         # 解析参数: /授予成就 <用户ID/所有人> <成就ID>
         parts = event.message_str.split()
         if len(parts) < 3:
-            yield event.plain_result("�� 用法：/授予成就 <用户ID/所有人> <成就ID>")
+            yield event.plain_result("✨ 用法：/授予成就 <用户ID/所有人> <成就ID>")
             return
         
         target = parts[1]
@@ -1667,7 +1671,7 @@ class EconomyPlugin(Star):
                     f"📝 {achievement['desc']}"
                 )
             else:
-                yield event.plain_result(f"🎁 用户 {target} 已经拥有该成就。")
+                yield event.plain_result(f"👤 用户 {target} 已经拥有该成就。")
     
     @filter.command("重置签到")
     async def cmd_reset_signin(self, event: AstrMessageEvent):
@@ -1684,7 +1688,7 @@ class EconomyPlugin(Star):
         # 解析参数: /重置签到 <用户ID/所有人>
         parts = event.message_str.split()
         if len(parts) < 2:
-            yield event.plain_result("�� 用法：/重置签到 <用户ID/所有人>")
+            yield event.plain_result("✨ 用法：/重置签到 <用户ID/所有人>")
             return
         
         target = parts[1]
@@ -1715,7 +1719,7 @@ class EconomyPlugin(Star):
                 f"🔄 重置签到记录：{signin_count} 人\n"
                 f"🔄 重置塔罗牌记录：{tarot_count} 人\n"
                 f"📅 连续签到天数保持不变\n"
-                f"🎁 所有人可以重新签到并抽取塔罗牌"
+                f"👥 所有人可以重新签到并抽取塔罗牌"
             )
         else:
             # 重置特定用户的今日签到状态
@@ -1739,7 +1743,7 @@ class EconomyPlugin(Star):
             yield event.plain_result(
                 f"⛔ 已重置用户 {target_user} 的今日签到状态！\n"
                 f"📅 连续签到天数保持不变\n"
-                f"🎁 用户可以重新签到并抽取塔罗牌"
+                f"👤 用户可以重新签到并抽取塔罗牌"
             )
     
     @filter.command("塔罗牌")
@@ -1760,7 +1764,7 @@ class EconomyPlugin(Star):
         
         if not row:
             yield event.plain_result(
-                "🎁 你今天还没有抽取塔罗牌！\n"
+                "📅 你今天还没有抽取塔罗牌！\n"
                 "🎁 请先签到或抽取塔罗牌"
             )
             return
@@ -1995,7 +1999,7 @@ class EconomyPlugin(Star):
             if amount <= 0:
                 raise ValueError()
         except:
-            yield event.plain_result("�� 用法：/存款 100")
+            yield event.plain_result("✨ 用法：/存款 100")
             return
         
         result = await self.bank_service.deposit(user_id, amount)
@@ -2025,7 +2029,7 @@ class EconomyPlugin(Star):
             if amount <= 0:
                 raise ValueError()
         except:
-            yield event.plain_result("�� 用法：/取款 100")
+            yield event.plain_result("✨ 用法：/取款 100")
             return
         
         result = await self.bank_service.withdraw(user_id, amount)
@@ -2037,7 +2041,7 @@ class EconomyPlugin(Star):
         
         yield event.plain_result(
             f"⛔ 取款成功！\n"
-            f"�� 取出：{format_num(result['amount'])}星声\n"
+            f"✨ 取出：{format_num(result['amount'])}星声\n"
             f"🎁 手续费：{fee_str}\n"
             f"💵 到账抽卡资源：{format_num(result['actual'])}星声\n"
             f"💵 现在抽卡资源：{format_num(result['new_cash'])}星声\n"
@@ -2074,7 +2078,7 @@ class EconomyPlugin(Star):
         parts = event.message_str.split()
         
         if len(parts) < 2:
-            yield event.plain_result("�� 用法：/购买 商品名 数量")
+            yield event.plain_result("✨ 用法：/购买 商品名 数量")
             return
         
         item_name = parts[1]
@@ -2133,7 +2137,7 @@ class EconomyPlugin(Star):
         parts = event.message_str.split()
 
         if len(parts) < 3:
-            yield event.plain_result("�� 用法：/使用 物品名称 数量")
+            yield event.plain_result("✨ 用法：/使用 物品名称 数量")
             return
 
         item_name = parts[1]
@@ -2241,7 +2245,7 @@ class EconomyPlugin(Star):
         parts = event.message_str.split()
         
         if len(parts) < 2:
-            yield event.plain_result("�� 用法：/赠送 商品名 [数量]")
+            yield event.plain_result("✨ 用法：/赠送 商品名 [数量]")
             return
         
         item_name = parts[1]
@@ -2477,7 +2481,7 @@ class EconomyPlugin(Star):
         parts = event.message_str.split()
         
         if len(parts) < 2:
-            yield event.plain_result("�� 用法：/应聘 职业名")
+            yield event.plain_result("✨ 用法：/应聘 职业名")
             return
         
         work_name = parts[1]
@@ -2578,7 +2582,7 @@ class EconomyPlugin(Star):
         parts = event.message_str.split()
         
         if len(parts) < 3:
-            yield event.plain_result("�� 用法：/买入 股票名 数量")
+            yield event.plain_result("✨ 用法：/买入 股票名 数量")
             return
         
         stock_name = parts[1]
@@ -2612,7 +2616,7 @@ class EconomyPlugin(Star):
         parts = event.message_str.split()
         
         if len(parts) < 3:
-            yield event.plain_result("�� 用法：/卖出 股票名 数量")
+            yield event.plain_result("✨ 用法：/卖出 股票名 数量")
             return
         
         stock_name = parts[1]
