@@ -39,9 +39,22 @@ class StockService:
         self.sentiment_update_interval = random.randint(3600, 43200)  # 1h-12h
         self.last_market_update = datetime.now()
         self.market_update_interval = 600  # 10分钟
-        # 启动市场更新任务
-        asyncio.create_task(self._market_update_task())
-        asyncio.create_task(self._sentiment_update_task())
+        self._market_task = None
+        self._sentiment_task = None
+    
+    def start(self):
+        """启动后台任务（应在initialize()中调用）"""
+        if self._market_task is None or self._market_task.done():
+            self._market_task = asyncio.create_task(self._market_update_task())
+        if self._sentiment_task is None or self._sentiment_task.done():
+            self._sentiment_task = asyncio.create_task(self._sentiment_update_task())
+    
+    def stop(self):
+        """停止后台任务（应在terminate()中调用）"""
+        if self._market_task and not self._market_task.done():
+            self._market_task.cancel()
+        if self._sentiment_task and not self._sentiment_task.done():
+            self._sentiment_task.cancel()
     
     async def _market_update_task(self):
         """市场更新任务"""

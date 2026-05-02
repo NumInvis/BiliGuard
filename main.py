@@ -103,19 +103,29 @@ class EconomyPlugin(Star):
     
     @filter.on_astrbot_loaded()
     async def initialize(self):
-        """插件初始化完成时调用"""
-        await self.db_manager.init_database()
-        # 授予赛季成就
-        await self.achievement_service.grant_season_achievements()
-        self._initialized = True
-        logger.info("【经济系统】插件初始化完成")
+        """插件初始化完成时调用 - AstrBot标准生命周期"""
+        try:
+            await self.db_manager.init_database()
+            # 授予赛季成就
+            await self.achievement_service.grant_season_achievements()
+            # 启动股票后台任务（符合AstrBot规范：不在__init__中创建）
+            self.stock_service.start()
+            self._initialized = True
+            logger.info("✅ 【经济系统】插件初始化完成 v2.1.0")
+        except Exception as e:
+            logger.error(f"💥 【经济系统】初始化失败: {e}")
+            raise
     
     async def terminate(self):
         """插件卸载时清理"""
         logger.info("【经济系统】插件正在卸载...")
-        # 取消股票后台任务
-        if hasattr(self, 'stock_service') and self.stock_service:
-            await self.stock_service.stop()
+        try:
+            # 停止股票后台任务
+            if hasattr(self, 'stock_service') and self.stock_service:
+                self.stock_service.stop()
+        except Exception as e:
+            logger.error(f"停止股票服务失败: {e}")
+        
         self._initialized = False
         logger.info("【经济系统】插件已卸载")
     
