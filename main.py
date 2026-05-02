@@ -46,269 +46,6 @@ from help_commands import HelpCommands
 from settings_manager import SettingsManager
 from user_repository import UserRepository
 
-# ============== 数据库管理器 ==============
-class DBManager:
-    """数据库管理器"""
-    
-    def __init__(self, db_path: str):
-        self.db_path = db_path
-        self._ready = False
-    
-    async def init(self):
-        if self._ready:
-            return
-        
-        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
-        
-        async with aiosqlite.connect(self.db_path) as db:
-            # 用户表 - 使用CREATE TABLE IF NOT EXISTS确保表存在但不删除
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS users (
-                    user_id TEXT PRIMARY KEY,
-                    balance INTEGER DEFAULT 0,
-                    bank_balance INTEGER DEFAULT 0,
-                    last_signin_date TEXT,
-                    consecutive_days INTEGER DEFAULT 0,
-                    bank_last_date TEXT,
-                    favor_value INTEGER DEFAULT 0
-                )
-            """)
-            
-            # 添加 favor_value 列（如果不存在）- 兼容性迁移
-            try:
-                await db.execute("ALTER TABLE users ADD COLUMN favor_value INTEGER DEFAULT 0")
-            except aiosqlite.OperationalError:
-                pass  # 列已存在
-            
-            # 添加 bank_last_date 列（如果不存在）- 兼容性迁移
-            try:
-                await db.execute("ALTER TABLE users ADD COLUMN bank_last_date TEXT")
-            except aiosqlite.OperationalError:
-                pass  # 列已存在
-            
-            # 用户信息表
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS user_info (
-                    user_id TEXT PRIMARY KEY,
-                    nickname TEXT,
-                    last_update TEXT
-                )
-            """)
-            
-            # 税收池表
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS tax_pool (
-                    date TEXT PRIMARY KEY,
-                    total_tax INTEGER DEFAULT 0,
-                    bonus_pool INTEGER DEFAULT 0,
-                    claimed INTEGER DEFAULT 0,
-                    top10_list TEXT,
-                    wealth_gap_ratio REAL DEFAULT 0,
-                    extra_tax_rate REAL DEFAULT 0
-                )
-            """)
-            
-            # 经济历史表
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS economy_history (
-                    date TEXT PRIMARY KEY,
-                    total_assets INTEGER DEFAULT 0,
-                    user_count INTEGER DEFAULT 0,
-                    avg_assets INTEGER DEFAULT 0,
-                    wealth_gap_ratio REAL DEFAULT 0,
-                    gini_coefficient REAL DEFAULT 0
-                )
-            """)
-            
-            # 库存表
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS inventory (
-                    user_id TEXT,
-                    item_name TEXT,
-                    quantity INTEGER DEFAULT 0,
-                    PRIMARY KEY (user_id, item_name)
-                )
-            """)
-            
-            # 购买日志
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS purchase_log (
-                    user_id TEXT,
-                    item_name TEXT,
-                    purchase_date TEXT,
-                    count INTEGER DEFAULT 0,
-                    PRIMARY KEY (user_id, item_name, purchase_date)
-                )
-            """)
-            
-            # 占卜日志
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS lottery_log (
-                    user_id TEXT,
-                    date TEXT,
-                    count INTEGER DEFAULT 0,
-                    PRIMARY KEY (user_id, date)
-                )
-            """)
-            
-            # 签到记录表
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS user_sign (
-                    user_id TEXT PRIMARY KEY,
-                    last_sign_date TEXT,
-                    continuous_days INTEGER DEFAULT 0,
-                    total_days INTEGER DEFAULT 0
-                )
-            """)
-            
-            # 塔罗牌记录
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS user_daily_tarot (
-                    user_id TEXT,
-                    date TEXT,
-                    tarot_card TEXT,
-                    draw_time TEXT,
-                    PRIMARY KEY (user_id, date)
-                )
-            """)
-            
-            # 额外占卜次数表
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS user_lottery_extra (
-                    user_id TEXT,
-                    date TEXT,
-                    extra_count INTEGER DEFAULT 0,
-                    PRIMARY KEY (user_id, date)
-                )
-            """)
-            
-            # 工作表
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS user_work (
-                    user_id TEXT PRIMARY KEY,
-                    work_name TEXT,
-                    start_time TEXT,
-                    last_claim_time TEXT,
-                    total_earned INTEGER DEFAULT 0
-                )
-            """)
-            
-            # 结社表
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS user_society (
-                    user_id TEXT PRIMARY KEY,
-                    society_name TEXT,
-                    join_time TEXT,
-                    last_change_time TEXT
-                )
-            """)
-            
-            # 股票表
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS stock_prices (
-                    stock_name TEXT PRIMARY KEY,
-                    current_price REAL DEFAULT 0,
-                    base_price REAL DEFAULT 0,
-                    owner_id TEXT,
-                    delisted INTEGER DEFAULT 0,
-                    emoji TEXT,
-                    desc TEXT,
-                    last_update TEXT
-                )
-            """)
-            
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS stock_holdings (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    user_id TEXT,
-                    stock_name TEXT,
-                    quantity REAL DEFAULT 0,
-                    buy_price REAL DEFAULT 0,
-                    buy_time TEXT,
-                    remaining REAL DEFAULT 0,
-                    last_dividend_date TEXT
-                )
-            """)
-            
-            # 成就表 - 使用CREATE TABLE IF NOT EXISTS确保表存在但不删除
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS user_achievements (
-                    user_id TEXT,
-                    achievement_id TEXT,
-                    obtain_time TEXT,
-                    PRIMARY KEY (user_id, achievement_id)
-                )
-            """)
-            
-            # 初始化默认股票
-            default_stocks = [
-                ("菲比教会", 10, "🕊️", "菲比啾比，菲比啾比！"),
-                ("莫宁时代", 50, "🎁", "我将，诘问群星！"),
-                ("今州科技", 200, "🎁", "今州地大物博"),
-                ("深空联合", 1000, "🎁", "我们是薪火的传承者")
-            ]
-            
-            for name, price, emoji, desc in default_stocks:
-                await db.execute(
-                    """INSERT OR IGNORE INTO stock_prices 
-                        (stock_name, current_price, base_price, emoji, desc, last_update)
-                        VALUES (?, ?, ?, ?, ?, ?)""",
-                    (name, price, price, emoji, desc, today_str())
-                )
-            
-            # 创建成就加成表
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS achievement_bonuses (
-                    user_id TEXT,
-                    achievement_id TEXT,
-                    bonus_type TEXT,
-                    bonus_value REAL,
-                    PRIMARY KEY (user_id, achievement_id, bonus_type)
-                )
-            """)
-            
-            # 创建用户关系描述表（存储AI生成的关系描述）
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS user_relationship (
-                    user_id TEXT PRIMARY KEY,
-                    relationship_desc TEXT,
-                    update_time TEXT,
-                    next_update_time TEXT
-                )
-            """)
-            
-            # 检查并添加 next_update_time 列（兼容性迁移）
-            try:
-                await db.execute("SELECT next_update_time FROM user_relationship LIMIT 1")
-            except aiosqlite.OperationalError:
-                # 列不存在，添加它
-                await db.execute("ALTER TABLE user_relationship ADD COLUMN next_update_time TEXT")
-                logger.info("[数据库迁移] 已添加 next_update_time 列到 user_relationship 表")
-            
-            # 创建公告表
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS announcements (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    title TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    author_id TEXT NOT NULL,
-                    author_name TEXT,
-                    publish_time TEXT NOT NULL,
-                    is_broadcast INTEGER DEFAULT 0
-                )
-            """)
-            
-            # 创建常用索引
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_inventory_user ON inventory(user_id)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_lottery_user_date ON lottery_log(user_id, date)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_stock_holdings_user ON stock_holdings(user_id, stock_name)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_achievements_user ON user_achievements(user_id)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_purchase_user ON purchase_log(user_id)")
-            
-            await db.commit()
-        
-        self._ready = True
-
 # ============== 主插件类 ==============
 @register("astrbot_plugin_monningsignin", "鬼神莫能窥", "莫宁宁的币", "2.0.0")
 class EconomyPlugin(Star):
@@ -335,8 +72,6 @@ class EconomyPlugin(Star):
                 logger.info(f"【经济系统】数据库已迁移到规范目录: {self.db_path}")
         except Exception:
             self.db_path = legacy_db_path
-        
-        self.db = DBManager(self.db_path)
         
         # 初始化服务
         self.admin_service = AdminService(self.db_path)
@@ -369,7 +104,7 @@ class EconomyPlugin(Star):
     @filter.on_astrbot_loaded()
     async def initialize(self):
         """插件初始化完成时调用"""
-        await self.db.init()
+        await self.db_manager.init_database()
         # 授予赛季成就
         await self.achievement_service.grant_season_achievements()
         self._initialized = True
@@ -387,7 +122,7 @@ class EconomyPlugin(Star):
     async def _ensure_db(self):
         """确保数据库初始化（兼容旧逻辑）"""
         if not self._initialized:
-            await self.db.init()
+            await self.db_manager.init_database()
             # 授予赛季成就
             await self.achievement_service.grant_season_achievements()
             self._initialized = True
@@ -513,7 +248,7 @@ class EconomyPlugin(Star):
                 name = event.get_sender_name()
                 if name and name != str(event.get_sender_id()):
                     return name
-        except:
+        except Exception:
             pass
         
         try:
@@ -526,7 +261,7 @@ class EconomyPlugin(Star):
                     card = sender.get('card')
                     if card:
                         return card
-        except:
+        except Exception:
             pass
         
         return mask_id(str(event.get_sender_id()))
@@ -777,7 +512,7 @@ class EconomyPlugin(Star):
                                 effect_msg = f"\n✨ 效果：{effect_desc}\n你失去了工作：{work_name}"
                             else:
                                 effect_msg = f"\n✨ 效果：{effect_desc}\n但你现在是无业游民"
-                        except:
+                        except Exception:
                             effect_msg = f"\n✨ 效果：{effect_desc}\n但你现在是无业游民"
                     
                     # 占卜次数增加
@@ -957,7 +692,7 @@ class EconomyPlugin(Star):
                     price = int(args[4])
                     daily_limit = int(args[5])
                     favor_value = int(args[6])
-                except:
+                except (ValueError, IndexError):
                     yield event.plain_result("❌ 价格、每日限购和好感值必须是整数！")
                     return
                 
@@ -1034,7 +769,7 @@ class EconomyPlugin(Star):
                 try:
                     if attribute in ["price", "daily_limit"]:
                         int(value)
-                except:
+                except (ValueError, IndexError):
                     yield event.plain_result("❌ 值必须是整数！")
                     return
                 
@@ -1125,7 +860,7 @@ class EconomyPlugin(Star):
             amount = int(parts[-1])
             if amount <= 0:
                 raise ValueError()
-        except:
+        except Exception:
             yield event.plain_result("❌ 金额必须是正整数！")
             return
         
@@ -1309,7 +1044,7 @@ class EconomyPlugin(Star):
             # 尝试添加赛季列（如果不存在）
             try:
                 await db.execute("ALTER TABLE economy_history ADD COLUMN season INTEGER DEFAULT 1")
-            except:
+            except Exception:
                 pass
             
             await db.execute(
@@ -1440,7 +1175,7 @@ class EconomyPlugin(Star):
                     remaining = next_update - datetime.now()
                     remaining_minutes = int(remaining.total_seconds() / 60)
                     lines.append(f"⏳ 关系更新CD：{remaining_minutes}分钟后可更新")
-                except:
+                except (ValueError, IndexError):
                     lines.append("💡 关系更新CD中")
         else:
             lines.append("💭 我们的关系：还没有足够的互动记录...")
@@ -1552,7 +1287,7 @@ class EconomyPlugin(Star):
                 try:
                     bonus_config = CONFIG.ACHIEVEMENT_BONUSES.get(rarity, {})
                     bonus_desc = bonus_config.get("desc", "无加成")
-                except:
+                except (ValueError, IndexError):
                     # 如果CONFIG没有ACHIEVEMENT_BONUSES，使用默认值
                     bonus_desc = {
                         "blue": "每日签到额外增加1个星声",
@@ -1816,7 +1551,7 @@ class EconomyPlugin(Star):
                     bank_balance = 0
                 try:
                     last_signin_date = row[3] if len(row) > 3 else None
-                except:
+                except (ValueError, IndexError):
                     last_signin_date = None
                 try:
                     consecutive = int(row[4]) if len(row) > 4 and row[4] else 0
@@ -1998,7 +1733,7 @@ class EconomyPlugin(Star):
             amount = int(parts[-1])
             if amount <= 0:
                 raise ValueError()
-        except:
+        except Exception:
             yield event.plain_result("✨ 用法：/存款 100")
             return
         
@@ -2028,7 +1763,7 @@ class EconomyPlugin(Star):
             amount = int(parts[-1])
             if amount <= 0:
                 raise ValueError()
-        except:
+        except Exception:
             yield event.plain_result("✨ 用法：/取款 100")
             return
         
@@ -2086,7 +1821,7 @@ class EconomyPlugin(Star):
             count = int(parts[2]) if len(parts) >= 3 else 1
             if count <= 0:
                 raise ValueError()
-        except:
+        except Exception:
             count = 1
         
         result = await self.shop_service.buy_item(user_id, item_name, count)
@@ -2146,7 +1881,7 @@ class EconomyPlugin(Star):
             quantity = int(parts[2])
             if quantity <= 0:
                 raise ValueError()
-        except:
+        except Exception:
             yield event.plain_result("❌ 请输入有效的数量！")
             return
 
@@ -2199,7 +1934,7 @@ class EconomyPlugin(Star):
                 bet = int(parts[2])
                 if bet <= 0:
                     raise ValueError()
-            except:
+            except Exception:
                 yield event.plain_result("❌ 请输入有效的星声数量！")
                 return
 
@@ -2253,7 +1988,7 @@ class EconomyPlugin(Star):
             quantity = int(parts[2]) if len(parts) >= 3 else 1
             if quantity <= 0:
                 raise ValueError()
-        except:
+        except Exception:
             quantity = 1
         
         # 获取好感值商品列表
@@ -2590,7 +2325,7 @@ class EconomyPlugin(Star):
             quantity = float(parts[2])
             if quantity <= 0:
                 raise ValueError()
-        except:
+        except Exception:
             yield event.plain_result("❌ 数量格式错误")
             return
         
@@ -2624,7 +2359,7 @@ class EconomyPlugin(Star):
             want_sell = float(parts[2])
             if want_sell <= 0:
                 raise ValueError()
-        except:
+        except Exception:
             yield event.plain_result("❌ 数量格式错误")
             return
         
@@ -2690,7 +2425,7 @@ class EconomyPlugin(Star):
             init_price = float(parts[2])
             if init_price < 1 or init_price > 10000:
                 raise ValueError()
-        except:
+        except Exception:
             yield event.plain_result("❌ 初始股价需在1-10000之间")
             return
         
@@ -2751,7 +2486,7 @@ class EconomyPlugin(Star):
             amount = int(parts[2])
             if amount < 10000:
                 raise ValueError()
-        except:
+        except Exception:
             yield event.plain_result("❌ 研发资金至少10000星声")
             return
         
