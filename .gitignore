@@ -1,26 +1,70 @@
-# 数据库
-data/*.db
-data/*.db-journal
-data/*.db-wal
-data/*.db-shm
-
-# Python
+# ========== Python ==========
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
+*.egg-info/
+dist/
+build/
+*.egg
 
-# 备份
-archive/
-*.backup
-*.bak*
+# ========== 虚拟环境 ==========
+backend/venv/
+.venv/
 
-# IDE
+# ========== Node.js ==========
+frontend/node_modules/
+frontend/dist/
+
+# ========== IDE ==========
 .vscode/
 .idea/
 *.swp
 *.swo
+*~
+*.sublime-project
+*.sublime-workspace
 
-# 日志
-logs/
+# ========== OS ==========
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# ========== 数据库 ==========
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+*.db
+*.sqlite
+*.sqlite3
+!backend/data/.gitkeep
+
+# ========== 日志 ==========
 *.log
+logs/
+
+# ========== 环境配置与密钥 ==========
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.secret_key
+backend/settings_override.env
+
+# ========== 临时文件 ==========
+*.tmp
+*.bak
+*.bak*
+*.pid
+.pids
+test_*.py
+_check_*.py
+_verify_*.py
+
+# ========== 构建产物 ==========
+frontend/*.local
+
+# ========== 备份 ==========
+archive/
+*.backup
