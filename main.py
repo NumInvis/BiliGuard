@@ -19,10 +19,9 @@ from astrbot.api.star import Context, Star, register
 from astrbot.api.provider import ProviderRequest, LLMResponse
 from astrbot.api import logger
 from astrbot.core.config.astrbot_config import AstrBotConfig
+import astrbot.api.message_components as Comp
 
 # ============== 配置管理 ==============
-import os
-import sys
 # 添加当前目录到Python路径
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import CONFIG
@@ -42,6 +41,7 @@ from charity_service import CharityService
 from favor_system import FavorSystem
 from db_manager import DatabaseManager
 from utils import today_str, now_str, mask_id, format_num, safe_int
+from handlers.utils import handle_errors
 from help_commands import HelpCommands
 from settings_manager import SettingsManager
 from user_repository import UserRepository
@@ -70,7 +70,7 @@ class EconomyPlugin(Star):
                 os.makedirs(data_dir, exist_ok=True)
                 shutil.copy2(legacy_db_path, self.db_path)
                 logger.info(f"【经济系统】数据库已迁移到规范目录: {self.db_path}")
-        except Exception:
+        except (ImportError, OSError):
             self.db_path = legacy_db_path
         
         # 初始化服务
@@ -111,7 +111,7 @@ class EconomyPlugin(Star):
             # 启动股票后台任务（符合AstrBot规范：不在__init__中创建）
             self.stock_service.start()
             self._initialized = True
-            logger.info("✅ 【经济系统】插件初始化完成 v2.1.0")
+            logger.info("✅ 【经济系统】插件初始化完成 v2.0.0")
         except Exception as e:
             logger.error(f"💥 【经济系统】初始化失败: {e}")
             raise
@@ -142,70 +142,13 @@ class EconomyPlugin(Star):
         """获取或创建用户 - 使用user_repository"""
         return await self.user_repo.get_or_create(user_id)
     
-    async def _get_user_safe(self, user_id: str) -> Dict:
-        """安全获取用户（不自动创建）"""
-        async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(
-                """SELECT user_id, balance, bank_balance, last_signin_date, 
-                          consecutive_days, bank_last_date, favor_value 
-                   FROM users WHERE user_id = ?""",
-                (user_id,)
-            )
-            row = await cursor.fetchone()
-            
-            if row:
-                return {
-                    "user_id": row[0],
-                    "balance": safe_int(row[1]),
-                    "bank_balance": safe_int(row[2]),
-                    "last_signin_date": row[3],
-                    "consecutive_days": safe_int(row[4]),
-                    "bank_last_date": row[5],
-                    "favor_value": safe_int(row[6])
-                }
-            else:
-                return {
-                    "user_id": user_id,
-                    "balance": 0,
-                    "bank_balance": 0,
-                    "last_signin_date": None,
-                    "consecutive_days": 0,
-                    "bank_last_date": None,
-                    "favor_value": 0
-                }
-    
     async def _get_user_asset(self, user_id: str) -> Tuple[int, int, int, int]:
-        """获取用户资产 (总, 现金, 银行, 股票)"""
-        user = await self._get_user(user_id)
-        cash = user['balance']
-        bank = user['bank_balance']
-        
-        # 计算股票市值
-        async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(
-                """SELECT COALESCE(SUM(sh.remaining * sp.current_price), 0)
-                   FROM stock_holdings sh
-                   JOIN stock_prices sp ON sh.stock_name = sp.stock_name
-                   WHERE sh.user_id = ? AND sh.remaining > 0 AND sp.delisted = 0""",
-                (user_id,)
-            )
-            row = await cursor.fetchone()
-            stock = int(row[0]) if row and len(row) > 0 and row[0] else 0
-        
-        return cash + bank + stock, cash, bank, stock
+        """获取用户资产 (总, 现金, 银行, 股票) - 委托给UserRepository"""
+        return await self.user_repo.get_total_asset(user_id)
     
     async def _get_all_assets(self) -> List[Tuple[str, int]]:
-        """获取所有用户资产"""
-        async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute("SELECT user_id FROM users")
-            users = await cursor.fetchall()
-        
-        result = []
-        for (uid,) in users:
-            total, _, _, _ = await self._get_user_asset(uid)
-            result.append((uid, total))
-        
-        return result
+        """获取所有用户资产 - 委托给UserRepository"""
+        return await self.user_repo.get_all_assets()
     
     async def _get_rank(self, user_id: str) -> Tuple[int, float]:
         """获取排名和百分位"""
@@ -228,28 +171,12 @@ class EconomyPlugin(Star):
         return rank, percentile
     
     async def _get_nickname(self, user_id: str) -> Optional[str]:
-        """获取用户昵称"""
-        async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(
-                "SELECT nickname FROM user_info WHERE user_id = ?",
-                (user_id,)
-            )
-            row = await cursor.fetchone()
-            return row[0] if row else None
+        """获取用户昵称 - 委托给UserRepository"""
+        return await self.user_repo.get_nickname(user_id)
     
     async def _update_nickname(self, user_id: str, nickname: str):
-        """更新昵称"""
-        if not nickname or nickname == user_id:
-            return
-        
-        async with aiosqlite.connect(self.db_path) as db:
-            await db.execute(
-                """INSERT INTO user_info (user_id, nickname, last_update)
-                   VALUES (?, ?, ?)
-                   ON CONFLICT(user_id) DO UPDATE SET nickname = ?, last_update = ?""",
-                (user_id, nickname, today_str(), nickname, today_str())
-            )
-            await db.commit()
+        """更新昵称 - 委托给UserRepository"""
+        await self.user_repo.update_nickname(user_id, nickname)
     
     def _get_sender_name(self, event: AstrMessageEvent) -> str:
         """获取发送者名称"""
@@ -258,7 +185,7 @@ class EconomyPlugin(Star):
                 name = event.get_sender_name()
                 if name and name != str(event.get_sender_id()):
                     return name
-        except Exception:
+        except (AttributeError, TypeError):
             pass
         
         try:
@@ -271,18 +198,31 @@ class EconomyPlugin(Star):
                     card = sender.get('card')
                     if card:
                         return card
-        except Exception:
+        except (AttributeError, TypeError):
             pass
         
         return mask_id(str(event.get_sender_id()))
     
     def _parse_target(self, event: AstrMessageEvent) -> Optional[str]:
-        """解析@目标"""
+        """解析@目标 - 支持AstrBot原生At组件、CQ码和纯文本@"""
+        # 方法1: AstrBot原生At组件
+        # 注意: 不同平台At组件属性名不同
+        # - QQ/OneBot: comp.qq
+        # - 其他平台: comp.user_id
+        for comp in event.message_obj.message:
+            if isinstance(comp, Comp.At):
+                # 优先尝试qq属性(QQ平台)，然后user_id(通用)
+                target_id = getattr(comp, 'qq', None) or getattr(comp, 'user_id', None)
+                if target_id:
+                    return str(target_id)
+        
+        # 方法2: CQ码格式 (兼容OneBot)
         msg = event.message_str
         match = re.search(r'\[CQ:at,qq=(\d+)\]', msg)
         if match:
             return match.group(1)
         
+        # 方法3: 纯文本@+数字
         parts = msg.split()
         if len(parts) >= 2:
             potential = parts[1].replace("@", "").strip()
@@ -301,6 +241,7 @@ class EconomyPlugin(Star):
         return await self.tax_service.claim_tax_bonus(user_id)
     
     # ============== 命令处理 ==============
+    @handle_errors("签到失败")
     @filter.command("签到")
     async def cmd_signin(self, event: AstrMessageEvent):
         """签到命令"""
@@ -335,12 +276,7 @@ class EconomyPlugin(Star):
         new_balance = signin_result['balance'] + tax_bonus
         
         # 更新余额以包含税收分红
-        async with aiosqlite.connect(self.db_path) as db:
-            await db.execute(
-                "UPDATE users SET balance = ? WHERE user_id = ?",
-                (new_balance, user_id)
-            )
-            await db.commit()
+        await self.user_repo.update_user_field(user_id, "balance", new_balance)
         
         # 检查成就
         new_achievements = await self.achievement_service.check_achievements(user_id, "signin", {"consecutive": signin_result['consecutive_days']})
@@ -354,197 +290,7 @@ class EconomyPlugin(Star):
             ])
         
         # 抽塔罗牌
-        tarot_msg = ""
-        async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(
-                "SELECT tarot_card FROM user_daily_tarot WHERE user_id = ? AND date = ?",
-                (user_id, today)
-            )
-            if not await cursor.fetchone():
-                card = random.choice(CONFIG.TAROT_CARDS)
-                desc = CONFIG.TAROT_DESC.get(card, "今日运势平稳")
-                effect = CONFIG.TAROT_EFFECTS.get(card, {})
-                
-                # 处理塔罗牌效果
-                effect_msg = ""
-                if effect:
-                    effect_type = effect.get("type")
-                    effect_value = effect.get("value")
-                    effect_desc = effect.get("desc")
-                    
-                    # 获得星声
-                    if effect_type == "balance_reward":
-                        if isinstance(effect_value, list):
-                            min_val, max_val = effect_value
-                            reward = random.randint(min_val, max_val)
-                        else:
-                            reward = effect_value
-                        await db.execute(
-                            "UPDATE users SET balance = balance + ? WHERE user_id = ?",
-                            (reward, user_id)
-                        )
-                        effect_msg = f"\n✨ 效果：{effect_desc}\n实际获得 {reward} 星声"
-                    
-                    # 失去星声（按总资产比例）
-                    elif effect_type == "balance_penalty":
-                        # 获取用户总资产
-                        cursor = await db.execute(
-                            "SELECT balance + bank_balance + COALESCE((SELECT SUM(quantity * buy_price) FROM stock_holdings WHERE user_id = ?), 0) as total_assets FROM users WHERE user_id = ?",
-                            (user_id, user_id)
-                        )
-                        row = await cursor.fetchone()
-                        total_assets = row[0] if row and row[0] else 0
-                        
-                        if isinstance(effect_value, list):
-                            min_val, max_val = effect_value
-                            penalty_rate = random.uniform(min_val, max_val)
-                        else:
-                            penalty_rate = effect_value
-                        
-                        # 按比例计算扣除金额
-                        penalty = int(total_assets * penalty_rate)
-                        
-                        await db.execute(
-                            "UPDATE users SET balance = balance - ? WHERE user_id = ?",
-                            (penalty, user_id)
-                        )
-                        effect_msg = f"\n✨ 效果：{effect_desc}\n总资产 {format_num(total_assets)}，实际失去 {format_num(penalty)} 星声（{penalty_rate*100:.1f}%）"
-                    
-                    # 获得好感值
-                    elif effect_type == "favor_value_reward":
-                        if isinstance(effect_value, list):
-                            min_val, max_val = effect_value
-                            favor_reward = random.randint(min_val, max_val)
-                        else:
-                            favor_reward = effect_value
-                        await db.execute(
-                            "UPDATE users SET favor_value = COALESCE(favor_value, 0) + ? WHERE user_id = ?",
-                            (favor_reward, user_id)
-                        )
-                        effect_msg = f"\n✨ 效果：{effect_desc}\n实际获得 {favor_reward} 点好感值"
-
-                    # 扣除好感值
-                    elif effect_type == "favor_value_penalty":
-                        if isinstance(effect_value, list):
-                            min_val, max_val = effect_value
-                            favor_penalty = random.randint(min_val, max_val)
-                        else:
-                            favor_penalty = effect_value
-                        await db.execute(
-                            "UPDATE users SET favor_value = COALESCE(favor_value, 0) - ? WHERE user_id = ?",
-                            (favor_penalty, user_id)
-                        )
-                        effect_msg = f"\n✨ 效果：{effect_desc}\n实际扣除 {favor_penalty} 点好感值"
-                    
-                    # 持仓股票立即上涨（随机一只）
-                    elif effect_type == "stock_price_up":
-                        if isinstance(effect_value, list):
-                            min_val, max_val = effect_value
-                            increase_rate = random.uniform(min_val, max_val)
-                        else:
-                            increase_rate = effect_value
-                        # 获取用户持仓股票
-                        cursor = await db.execute(
-                            "SELECT stock_name, quantity FROM stock_holdings WHERE user_id = ? AND quantity > 0",
-                            (user_id,)
-                        )
-                        holdings = await cursor.fetchall()
-                        if holdings:
-                            # 随机选择一只持仓股票
-                            selected_stock = random.choice(holdings)
-                            stock_name, quantity = selected_stock
-                            # 获取当前股价
-                            cursor = await db.execute(
-                                "SELECT current_price FROM stock_prices WHERE stock_name = ?",
-                                (stock_name,)
-                            )
-                            row = await cursor.fetchone()
-                            if row:
-                                current_price = row[0]
-                                new_price = current_price * (1 + increase_rate)
-                                await db.execute(
-                                    "UPDATE stock_prices SET current_price = ? WHERE stock_name = ?",
-                                    (new_price, stock_name)
-                                )
-                                effect_msg = f"\n✨ 效果：{effect_desc}\n【{stock_name}】上涨 {increase_rate*100:.1f}%"
-                        else:
-                            effect_msg = f"\n✨ 效果：{effect_desc}\n但你没有持仓股票"
-
-                    # 持仓股票立即下跌（随机一只）
-                    elif effect_type == "stock_price_down":
-                        if isinstance(effect_value, list):
-                            min_val, max_val = effect_value
-                            decrease_rate = random.uniform(min_val, max_val)
-                        else:
-                            decrease_rate = effect_value
-                        # 获取用户持仓股票
-                        cursor = await db.execute(
-                            "SELECT stock_name, quantity FROM stock_holdings WHERE user_id = ? AND quantity > 0",
-                            (user_id,)
-                        )
-                        holdings = await cursor.fetchall()
-                        if holdings:
-                            # 随机选择一只持仓股票
-                            selected_stock = random.choice(holdings)
-                            stock_name, quantity = selected_stock
-                            # 获取当前股价
-                            cursor = await db.execute(
-                                "SELECT current_price FROM stock_prices WHERE stock_name = ?",
-                                (stock_name,)
-                            )
-                            row = await cursor.fetchone()
-                            if row:
-                                current_price = row[0]
-                                new_price = max(1, current_price * (1 - decrease_rate))
-                                await db.execute(
-                                    "UPDATE stock_prices SET current_price = ? WHERE stock_name = ?",
-                                    (new_price, stock_name)
-                                )
-                                effect_msg = f"\n✨ 效果：{effect_desc}\n【{stock_name}】下跌 {decrease_rate*100:.1f}%"
-                        else:
-                            effect_msg = f"\n✨ 效果：{effect_desc}\n但你没有持仓股票"
-                    
-                    # 失去工作
-                    elif effect_type == "lose_job":
-                        # 检查用户是否有工作
-                        try:
-                            cursor = await db.execute(
-                                "SELECT work_name FROM user_work WHERE user_id = ?",
-                                (user_id,)
-                            )
-                            row = await cursor.fetchone()
-                            if row:
-                                work_name = row[0]
-                                await db.execute(
-                                    "DELETE FROM user_work WHERE user_id = ?",
-                                    (user_id,)
-                                )
-                                effect_msg = f"\n✨ 效果：{effect_desc}\n你失去了工作：{work_name}"
-                            else:
-                                effect_msg = f"\n✨ 效果：{effect_desc}\n但你现在是无业游民"
-                        except Exception:
-                            effect_msg = f"\n✨ 效果：{effect_desc}\n但你现在是无业游民"
-                    
-                    # 占卜次数增加
-                    elif effect_type == "lottery_extra":
-                        # 记录额外的占卜次数到用户数据
-                        await db.execute(
-                            "INSERT OR REPLACE INTO user_lottery_extra (user_id, extra_count, date) VALUES (?, COALESCE((SELECT extra_count FROM user_lottery_extra WHERE user_id = ? AND date = ?), 0) + ?, ?)",
-                            (user_id, user_id, today, effect_value, today)
-                        )
-                        effect_msg = f"\n✨ 效果：{effect_desc}"
-                    
-                    # 其他效果
-                    else:
-                        effect_msg = f"\n✨ 效果：{effect_desc}"
-                
-                await db.execute(
-                    "INSERT INTO user_daily_tarot (user_id, date, tarot_card, draw_time) VALUES (?, ?, ?, ?)",
-                    (user_id, today, card, datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-                )
-                await db.commit()
-                
-                tarot_msg = f"\n═══════════════════\n🔮 今日塔罗：【{card}】\n{desc}{effect_msg}"
+        tarot_msg, _ = await self.signin_service.process_tarot(user_id)
         
         # 构建消息
         wealth_icon = "💎" if percentile < 0.1 else "💰" if percentile < 0.5 else "👛"
@@ -585,18 +331,21 @@ class EconomyPlugin(Star):
         
         yield event.plain_result("\n".join(lines))
     
+    @handle_errors("帮助获取失败")
     @filter.command("签到帮助")
     async def cmd_signin_help(self, event: AstrMessageEvent):
         """经济系统帮助"""
         async for msg in self.help_commands.cmd_signin_help(event):
             yield msg
     
+    @handle_errors("帮助获取失败")
     @filter.command("高级签到帮助")
     async def cmd_advanced_signin_help(self, event: AstrMessageEvent):
         """管理员帮助"""
         async for msg in self.help_commands.cmd_advanced_signin_help(event):
             yield msg
     
+    @handle_errors("赛季重置失败")
     @filter.command("新赛季")
     async def cmd_new_season(self, event: AstrMessageEvent):
         """开启新赛季"""
@@ -623,32 +372,10 @@ class EconomyPlugin(Star):
         # 开始新赛季
         new_season = self.settings_manager.get_current_season() + 1
         
-        async with aiosqlite.connect(self.db_path) as db:
-            # 清空抽卡资源
-            await db.execute("DELETE FROM user_daily_tarot")
-            
-            # 清空银行存款
-            await db.execute("UPDATE users SET bank_balance = 0")
-            
-            # 清空股票持仓
-            await db.execute("DELETE FROM stock_holdings")
-            
-            # 清空工作状态
-            await db.execute("DELETE FROM user_work")
-            
-            # 清空背包
-            await db.execute("DELETE FROM inventory")
-            
-            # 获取所有用户
-            cursor = await db.execute("SELECT user_id FROM users")
-            users = await cursor.fetchall()
-            
-            # 给所有用户发放赛季成就
-            for (uid,) in users:
-                achievement_id = f"season_{new_season-1}_pioneer"
-                await self.achievement_service.grant_achievement_with_db(db, uid, achievement_id)
-            
-            await db.commit()
+        # 重置赛季数据并发放成就
+        user_count = await self.admin_service.reset_season_data(
+            self.achievement_service, new_season
+        )
         
         # 使用settings_manager更新赛季数（替代运行时修改config.py）
         self.settings_manager.set_current_season(new_season)
@@ -805,6 +532,7 @@ class EconomyPlugin(Star):
         else:
             yield event.plain_result("❌ 无效的管理员命令！")
 
+    @handle_errors("余额查询失败")
     @filter.command("余额")
     async def cmd_balance(self, event: AstrMessageEvent):
         """查看余额"""
@@ -821,23 +549,11 @@ class EconomyPlugin(Star):
         status = "✅ 今日已签到" if user['last_signin_date'] == today else "❌ 今日未签到"
 
         # 获取好感度和好感值
-        async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(
-                "SELECT COALESCE(favor_value, 0) FROM users WHERE user_id = ?",
-                (user_id,)
-            )
-            row = await cursor.fetchone()
-            favor_value = int(row[0]) if row else 0
+        favor_info = await self.favor_system.get_favor_info_for_display(user_id)
+        favor_value = favor_info['favor_value']
+        favor_level = favor_info['favor_level']
 
-            # 计算好感度
-            cursor = await db.execute(
-                "SELECT SUM(COALESCE(favor_value, 0)) FROM users WHERE favor_value > 0"
-            )
-            total_favor_row = await cursor.fetchone()
-            total_favor = int(total_favor_row[0]) if total_favor_row and total_favor_row[0] else 1
-            favor_level = int((favor_value / total_favor) * 520) if total_favor > 0 else 0
-
-        favor_info = f"\n💖 好感值：{favor_value}  好感度：{favor_level}"
+        favor_info_str = f"\n💖 好感值：{favor_value}  好感度：{favor_level}"
 
         msg = (
             f"👤 [{nickname}] 的资产\n"
@@ -870,7 +586,7 @@ class EconomyPlugin(Star):
             amount = int(parts[-1])
             if amount <= 0:
                 raise ValueError()
-        except Exception:
+        except (ValueError, IndexError):
             yield event.plain_result("❌ 金额必须是正整数！")
             return
         
@@ -883,66 +599,21 @@ class EconomyPlugin(Star):
             yield event.plain_result("❌ 不能给自己转账！")
             return
         
-        # 在单事务内完成转账（原子操作）
-        async with aiosqlite.connect(self.db_path) as db:
-            await db.execute("BEGIN IMMEDIATE")
-            
-            try:
-                # 验证收款方是否存在
-                cursor = await db.execute(
-                    "SELECT 1 FROM users WHERE user_id = ?",
-                    (target_id,)
-                )
-                if not await cursor.fetchone():
-                    await db.commit()
-                    yield event.plain_result(f"❌ 收款方 {mask_id(target_id)} 未注册！")
-                    return
-                
-                # 原子扣款（带余额检查）
-                cursor = await db.execute(
-                    "UPDATE users SET balance = balance - ? WHERE user_id = ? AND balance >= ?",
-                    (amount, sender_id, amount)
-                )
-                
-                if cursor.rowcount == 0:
-                    await db.commit()
-                    # 获取当前余额用于提示
-                    cursor = await db.execute(
-                        "SELECT balance FROM users WHERE user_id = ?",
-                        (sender_id,)
-                    )
-                    row = await cursor.fetchone()
-                    balance = int(row[0]) if row and row[0] else 0
-                    yield event.plain_result(f"❌ 余额不足！当前：{format_num(balance)}星声")
-                    return
-                
-                # 给收款方加钱
-                await db.execute(
-                    "UPDATE users SET balance = balance + ? WHERE user_id = ?",
-                    (amount, target_id)
-                )
-                
-                # 获取转账后的余额
-                cursor = await db.execute(
-                    "SELECT balance FROM users WHERE user_id = ?",
-                    (sender_id,)
-                )
-                row = await cursor.fetchone()
-                new_balance = int(row[0]) if row and row[0] else 0
-                
-                await db.commit()
-                
-                yield event.plain_result(
-                    f"✅ 转账成功！\n"
-                    f"💸 转出：{format_num(amount)}星声\n"
-                    f"👤 给：{mask_id(target_id)}\n"
-                    f"💰 您剩余：{format_num(new_balance)}星声"
-                )
-                
-            except Exception:
-                await db.rollback()
-                raise
+        # 执行转账
+        result = await self.user_repo.transfer(sender_id, target_id, amount)
+        
+        if not result['success']:
+            yield event.plain_result(f"❌ {result['message']}")
+            return
+        
+        yield event.plain_result(
+            f"✅ 转账成功！\n"
+            f"💸 转出：{format_num(amount)}星声\n"
+            f"👤 给：{mask_id(target_id)}\n"
+            f"💰 您剩余：{format_num(result['new_balance'])}星声"
+        )
     
+    @handle_errors("排行榜查询失败")
     @filter.command("资产排行榜")
     async def cmd_ranking(self, event: AstrMessageEvent):
         """资产排行榜"""
@@ -952,9 +623,7 @@ class EconomyPlugin(Star):
         user_id = str(event.get_sender_id())
         
         # 获取昵称映射
-        async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute("SELECT user_id, nickname FROM user_info WHERE nickname IS NOT NULL")
-            name_map = {str(row[0]): row[1] for row in await cursor.fetchall()}
+        name_map = await self.user_repo.get_nickname_map()
         
         # 获取所有资产
         all_assets = await self._get_all_assets()
@@ -999,17 +668,17 @@ class EconomyPlugin(Star):
             ])
         
         # 添加税收信息
-        async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(
-                "SELECT total_tax, bonus_pool, wealth_gap_ratio FROM tax_pool WHERE date = ?",
-                (today_str(),)
+        tax_info = await self.tax_service.get_tax_info()
+        if tax_info['total_tax'] > 0:
+            lines.append(
+                f"\n⚖️ 贫富差距r={tax_info['wealth_gap_ratio']:.1f} | "
+                f"🏛️ 税:{format_num(tax_info['total_tax'])} | "
+                f"奖池:{format_num(tax_info['bonus_pool'])}"
             )
-            row = await cursor.fetchone()
-            if row:
-                lines.append(f"\n⚖️ 贫富差距r={row[2]:.1f} | 🏛️ 税:{format_num(row[0])} | 奖池:{format_num(row[1])}")
         
         yield event.plain_result("\n".join(lines))
     
+    @handle_errors("经济数据获取失败")
     @filter.command("经济")
     async def cmd_economy(self, event: AstrMessageEvent):
         """宏观经济数据"""
@@ -1037,40 +706,10 @@ class EconomyPlugin(Star):
             gini = 0.0
         
         # 保存数据
-        async with aiosqlite.connect(self.db_path) as db:
-            # 确保经济历史表有赛季字段
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS economy_history (
-                    date TEXT PRIMARY KEY,
-                    season INTEGER,
-                    total_assets INTEGER,
-                    user_count INTEGER,
-                    avg_assets INTEGER,
-                    gini_coefficient REAL,
-                    wealth_gap_ratio REAL
-                )
-            """)
-            
-            # 尝试添加赛季列（如果不存在）
-            try:
-                await db.execute("ALTER TABLE economy_history ADD COLUMN season INTEGER DEFAULT 1")
-            except Exception:
-                pass
-            
-            await db.execute(
-                """INSERT OR REPLACE INTO economy_history 
-                    (date, season, total_assets, user_count, avg_assets, gini_coefficient)
-                    VALUES (?, ?, ?, ?, ?, ?)""",
-                (today_str(), CONFIG.CURRENT_SEASON, total_assets, user_count, avg_assets, gini)
-            )
-            await db.commit()
-            
-            # 获取历史数据
-            cursor = await db.execute(
-                """SELECT date, total_assets, user_count, avg_assets, wealth_gap_ratio
-                   FROM economy_history ORDER BY date DESC LIMIT 7"""
-            )
-            history = await cursor.fetchall()
+        await self.tax_service.save_economy_history(total_assets, user_count, avg_assets, gini)
+        
+        # 获取历史数据
+        history = await self.tax_service.get_economy_history(7)
         
         if not history:
             yield event.plain_result("📭 暂无经济数据")
@@ -1096,27 +735,24 @@ class EconomyPlugin(Star):
         
         yield event.plain_result("\n".join(lines))
     
+    @handle_errors("税收数据获取失败")
     @filter.command("税收")
     async def cmd_tax(self, event: AstrMessageEvent):
         """税收报告"""
         await self._ensure_db()
         
-        today = today_str()
+        tax_info = await self.tax_service.get_tax_info()
         
-        async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(
-                """SELECT total_tax, bonus_pool, claimed, top10_list, 
-                          wealth_gap_ratio, extra_tax_rate
-                   FROM tax_pool WHERE date = ?""",
-                (today,)
-            )
-            row = await cursor.fetchone()
-        
-        if not row:
+        if tax_info['total_tax'] == 0:
             yield event.plain_result("📭 今日尚未收税")
             return
         
-        total, bonus, claimed, top10, gap_ratio, extra_rate = row
+        total = tax_info['total_tax']
+        bonus = tax_info['bonus_pool']
+        claimed = tax_info['claimed']
+        top10 = tax_info['top10_list']
+        gap_ratio = tax_info['wealth_gap_ratio']
+        extra_rate = tax_info['extra_tax_rate']
         remaining = bonus - claimed
         
         msg = (
@@ -1194,6 +830,7 @@ class EconomyPlugin(Star):
         
         yield event.plain_result("\n".join(lines))
     
+    @handle_errors("好感度排行获取失败")
     @filter.command("好感度排行")
     async def cmd_favor_ranking(self, event: AstrMessageEvent):
         """查看好感度排行榜"""
@@ -1214,9 +851,7 @@ class EconomyPlugin(Star):
         medals = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
         
         # 获取所有用户的关系描述
-        async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute("SELECT user_id, relationship_desc FROM user_relationship")
-            relationship_map = {row[0]: row[1] for row in await cursor.fetchall()}
+        relationship_map = await self.favor_system.get_all_relationships()
         
         for i, user_info in enumerate(ranking[:10], 1):
             medal = medals[i-1] if i-1 < len(medals) else f"{i}."
@@ -1319,6 +954,7 @@ class EconomyPlugin(Star):
         
         yield event.plain_result("\n".join(lines))
     
+    @handle_errors("成就统计获取失败")
     @filter.command("所有人成就")
     async def cmd_all_achievements(self, event: AstrMessageEvent):
         """管理员查看所有用户的成就"""
@@ -1369,6 +1005,7 @@ class EconomyPlugin(Star):
         
         yield event.plain_result("\n".join(lines))
     
+    @handle_errors("成就授予失败")
     @filter.command("授予成就")
     async def cmd_grant_achievement(self, event: AstrMessageEvent):
         """管理员授予用户特定成就"""
@@ -1418,6 +1055,7 @@ class EconomyPlugin(Star):
             else:
                 yield event.plain_result(f"👤 用户 {target} 已经拥有该成就。")
     
+    @handle_errors("签到重置失败")
     @filter.command("重置签到")
     async def cmd_reset_signin(self, event: AstrMessageEvent):
         """管理员重置用户签到状态（保留连续天数，允许重新签到和抽塔罗牌）"""
@@ -1439,51 +1077,22 @@ class EconomyPlugin(Star):
         target = parts[1]
         today = today_str()
         
+        result = await self.admin_service.reset_signin(target, today)
+        
         if target == "所有人":
-            # 重置所有人的今日签到状态
-            async with aiosqlite.connect(self.db_path) as db:
-                # 将所有今日签到的用户的last_signin_date设为昨天，允许重新签到
-                yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
-                cursor = await db.execute(
-                    "UPDATE users SET last_signin_date = ? WHERE last_signin_date = ?",
-                    (yesterday, today)
-                )
-                signin_count = cursor.rowcount
-                
-                # 删除今日所有塔罗牌记录
-                cursor = await db.execute(
-                    "DELETE FROM user_daily_tarot WHERE date = ?",
-                    (today,)
-                )
-                tarot_count = cursor.rowcount
-                
-                await db.commit()
-            
             yield event.plain_result(
                 f"⛔ 已重置所有人的今日签到状态！\n"
-                f"🔄 重置签到记录：{signin_count} 人\n"
-                f"🔄 重置塔罗牌记录：{tarot_count} 人\n"
+                f"🔄 重置签到记录：{result['signin_count']} 人\n"
+                f"🔄 重置塔罗牌记录：{result['tarot_count']} 人\n"
                 f"📅 连续签到天数保持不变\n"
                 f"👥 所有人可以重新签到并抽取塔罗牌"
             )
         else:
-            # 重置特定用户的今日签到状态
-            target_user = target
-            async with aiosqlite.connect(self.db_path) as db:
-                # 将用户的last_signin_date设为昨天，允许重新签到
-                yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
-                await db.execute(
-                    "UPDATE users SET last_signin_date = ? WHERE user_id = ? AND last_signin_date = ?",
-                    (yesterday, target_user, today)
-                )
-                
-                # 删除今日塔罗牌记录
-                await db.execute(
-                    "DELETE FROM user_daily_tarot WHERE user_id = ? AND date = ?",
-                    (target_user, today)
-                )
-                
-                await db.commit()
+            yield event.plain_result(
+                f"⛔ 已重置用户 {result['target']} 的今日签到状态！\n"
+                f"📅 连续签到天数保持不变\n"
+                f"👤 该用户可以重新签到并抽取塔罗牌"
+            )
             
             yield event.plain_result(
                 f"⛔ 已重置用户 {target_user} 的今日签到状态！\n"
@@ -1499,22 +1108,17 @@ class EconomyPlugin(Star):
         user_id = str(event.get_sender_id())
         today = today_str()
         
-        async with aiosqlite.connect(self.db_path) as db:
-            # 查询今日塔罗牌
-            cursor = await db.execute(
-                "SELECT tarot_card, draw_time FROM user_daily_tarot WHERE user_id = ? AND date = ?",
-                (user_id, today)
-            )
-            row = await cursor.fetchone()
+        # 查询今日塔罗牌
+        tarot_result = await self.signin_service.get_daily_tarot(user_id)
         
-        if not row:
+        if not tarot_result:
             yield event.plain_result(
                 "📅 你今天还没有抽取塔罗牌！\n"
                 "🎁 请先签到或抽取塔罗牌"
             )
             return
         
-        card, draw_time = row
+        card, draw_time = tarot_result
         desc = CONFIG.TAROT_DESC.get(card, "今日运势平稳")
         effect = CONFIG.TAROT_EFFECTS.get(card, {})
         effect_desc = effect.get("desc", "无特殊效果")
@@ -1540,55 +1144,6 @@ class EconomyPlugin(Star):
         # 无需在此处进行任何处理
         pass
     
-    def _get_user_sync(self, user_id: str) -> dict:
-        """同步获取用户信息"""
-        import sqlite3
-        db_path = os.path.join(os.path.dirname(__file__), "data", "signin.db")
-        with sqlite3.connect(db_path) as db:
-            cursor = db.execute(
-                "SELECT * FROM users WHERE user_id = ?", (user_id,)
-            )
-            row = cursor.fetchone()
-            
-            if row:
-                try:
-                    balance = int(row[1]) if len(row) > 1 and row[1] else 0
-                except (ValueError, TypeError):
-                    balance = 0
-                try:
-                    bank_balance = int(row[2]) if len(row) > 2 and row[2] else 0
-                except (ValueError, TypeError):
-                    bank_balance = 0
-                try:
-                    last_signin_date = row[3] if len(row) > 3 else None
-                except (ValueError, IndexError):
-                    last_signin_date = None
-                try:
-                    consecutive = int(row[4]) if len(row) > 4 and row[4] else 0
-                except (ValueError, TypeError):
-                    consecutive = 0
-                try:
-                    favor_value = int(row[5]) if len(row) > 5 and row[5] else 0
-                except (ValueError, TypeError):
-                    favor_value = 0
-                return {
-                    "user_id": row[0],
-                    "balance": balance,
-                    "bank_balance": bank_balance,
-                    "last_signin_date": last_signin_date,
-                    "consecutive_days": consecutive,
-                    "favor_value": favor_value
-                }
-            else:
-                return {
-                    "user_id": user_id,
-                    "balance": 0,
-                    "bank_balance": 0,
-                    "last_signin_date": None,
-                    "consecutive_days": 0,
-                    "favor_value": 0
-                }
-    
     # ============== LLM 干涉功能 ==============
     @filter.on_llm_request()
     async def intercept_llm_request(self, event: AstrMessageEvent, req: ProviderRequest):
@@ -1609,108 +1164,75 @@ class EconomyPlugin(Star):
         
         return
     
+    async def _process_llm_commands(self, user_id: str, response_text: str) -> None:
+        """解析并执行LLM响应中的指令（从钩子中提取的业务逻辑）"""
+        # 扣除星声
+        penalty_match = re.search(r'(?<![\w\[])(?:\[扣除星声:(\d+)\])', response_text)
+        if penalty_match:
+            penalty_amount = int(penalty_match.group(1))
+            user_assets = await self.favor_system.get_user_assets(user_id)
+            max_penalty = min(5000, int(user_assets['total'] * 0.01))
+            actual_penalty = min(penalty_amount, max_penalty)
+            
+            if actual_penalty > 0:
+                success = await self.favor_system.apply_ai_penalty(user_id, actual_penalty)
+                if success:
+                    logger.info(f"[好感度系统] AI扣除用户 {user_id} {actual_penalty} 星声")
+                else:
+                    logger.warning(f"[好感度系统] AI扣除用户 {user_id} 失败：余额不足")
+        
+        # 奖励星声
+        reward_match = re.search(r'(?<![\w\[])(?:\[奖励星声:(\d+)\])', response_text)
+        if reward_match:
+            reward_amount = int(reward_match.group(1))
+            actual_reward = min(reward_amount, 10000)
+            if actual_reward > 0:
+                await self.favor_system.apply_ai_reward(user_id, actual_reward)
+                logger.info(f"[好感度系统] AI奖励用户 {user_id} {actual_reward} 星声")
+        
+        # 好感值变化
+        favor_match = re.search(r'(?<![\w\[])(?:\[好感值变化:([+-]?\d+(?:\.\d+)?)\])', response_text)
+        if favor_match:
+            favor_change = float(favor_match.group(1))
+            success = await self.favor_system.apply_ai_favor_change(user_id, favor_change)
+            if success:
+                action = "增加" if favor_change > 0 else "减少"
+                logger.info(f"[好感度系统] AI{action}用户 {user_id} {abs(favor_change)} 点好感值")
+        
+        # 关系更新
+        rel_match = re.search(r'(?<![\w\[])(?:\[关系:([^\]]{1,4})\])', response_text)
+        if rel_match:
+            new_relationship = rel_match.group(1).strip()
+            if new_relationship and 1 <= len(new_relationship) <= 4:
+                result = await self.favor_system.update_relationship_desc(user_id, new_relationship)
+                if result['success']:
+                    logger.info(f"[好感度系统] AI更新用户 {user_id} 的关系描述: {new_relationship}")
+
     @filter.on_llm_response(priority=200)
     async def on_llm_response(self, event: AstrMessageEvent, resp: LLMResponse) -> None:
-        """处理LLM响应，检查是否包含奖惩指令"""
-        logger.info("[on_llm_response] 方法被调用!")
+        """处理LLM响应，检查是否包含奖惩指令 - 符合AstrBot钩子规范：短小、幂等、可失败"""
         try:
             await self._ensure_db()
-            
             user_id = str(event.get_sender_id())
             
-            # 获取AI的回复内容
-            response_text = ""
-            if hasattr(resp, 'completion_text') and resp.completion_text:
-                response_text = resp.completion_text
-            elif hasattr(resp, 'text') and resp.text:
-                response_text = resp.text
-            elif hasattr(resp, 'content') and resp.content:
-                response_text = resp.content
-            
-            logger.info(f"[on_llm_response] 收到AI回复，用户 {user_id}，内容长度 {len(response_text)}")
+            # 安全获取响应文本
+            response_text = getattr(resp, 'completion_text', None) or \
+                           getattr(resp, 'text', None) or \
+                           getattr(resp, 'content', '') or ''
             
             if not response_text:
-                logger.info("[on_llm_response] 回复内容为空，跳过处理")
                 return
             
-            # 安全解析LLM指令 - 使用结构化格式防止误触发
-            # 只解析明确以指令前缀开头的标记，避免LLM解释命令格式时误触发
-            penalty_match = re.search(r'(?<![\w\[])(?:\[扣除星声:(\d+)\])', response_text)
-            logger.info(f"[on_llm_response] 扣除星声匹配结果: {penalty_match is not None}")
-            if penalty_match:
-                penalty_amount = int(penalty_match.group(1))
-                # 上限：单次不超过5000星声或用户总资产的1%（取较小值）
-                user_assets = await self.favor_system.get_user_assets(user_id)
-                user_total = user_assets['total']
-                max_penalty = min(5000, int(user_total * 0.01))
-                actual_penalty = min(penalty_amount, max_penalty)
-                
-                if actual_penalty > 0:
-                    # 原子扣除（带余额检查）
-                    async with aiosqlite.connect(self.db_path) as db:
-                        cursor = await db.execute(
-                            "UPDATE users SET balance = balance - ? WHERE user_id = ? AND balance >= ?",
-                            (actual_penalty, user_id, actual_penalty)
-                        )
-                        if cursor.rowcount > 0:
-                            await db.commit()
-                            logger.info(f"[好感度系统] AI扣除用户 {user_id} {actual_penalty} 星声")
-                        else:
-                            await db.rollback()
-                            logger.warning(f"[好感度系统] AI扣除用户 {user_id} 失败：余额不足")
-                
-            # 检查是否包含奖励星声指令
-            reward_match = re.search(r'(?<![\w\[])(?:\[奖励星声:(\d+)\])', response_text)
-            logger.info(f"[on_llm_response] 奖励星声匹配结果: {reward_match is not None}")
-            if reward_match:
-                reward_amount = int(reward_match.group(1))
-                # 上限：单次不超过10000星声
-                actual_reward = min(reward_amount, 10000)
-                
-                if actual_reward > 0:
-                    async with aiosqlite.connect(self.db_path) as db:
-                        await db.execute(
-                            "UPDATE users SET balance = balance + ? WHERE user_id = ?",
-                            (actual_reward, user_id)
-                        )
-                        await db.commit()
-                    logger.info(f"[好感度系统] AI奖励用户 {user_id} {actual_reward} 星声")
-                
-            # 检查是否包含好感值变化指令
-            favor_match = re.search(r'(?<![\w\[])(?:\[好感值变化:([+-]?\d+(?:\.\d+)?)\])', response_text)
-            if favor_match:
-                favor_change = float(favor_match.group(1))
-                # 限制在-10到+10之间
-                favor_change = max(-10, min(10, favor_change))
-                favor_change = round(favor_change)
-                
-                if favor_change != 0:
-                    async with aiosqlite.connect(self.db_path) as db:
-                        await db.execute(
-                            "UPDATE users SET favor_value = COALESCE(favor_value, 0) + ? WHERE user_id = ?",
-                            (favor_change, user_id)
-                        )
-                        await db.commit()
-                    
-                    action = "增加" if favor_change > 0 else "减少"
-                    logger.info(f"[好感度系统] AI{action}用户 {user_id} {abs(favor_change)} 点好感值")
+            # 委托业务逻辑到独立方法
+            await self._process_llm_commands(user_id, response_text)
             
-            # 检查是否包含关系更新指令
-            rel_match = re.search(r'(?<![\w\[])(?:\[关系:([^\]]{1,4})\])', response_text)
-            logger.info(f"[on_llm_response] 关系匹配结果: {rel_match is not None}")
-            if rel_match:
-                new_relationship = rel_match.group(1).strip()
-                # 限制1-4个汉字
-                if new_relationship and 1 <= len(new_relationship) <= 4:
-                    result = await self.favor_system.update_relationship_desc(user_id, new_relationship)
-                    if result['success']:
-                        logger.info(f"[好感度系统] AI更新用户 {user_id} 的关系描述: {new_relationship}")
-                    else:
-                        logger.info(f"[好感度系统] 更新关系失败: {result['message']}")
         except Exception as e:
             logger.error(f"[on_llm_response] 处理异常: {e}")
+            # 符合最佳实践：已处理错误，停止事件继续传播
+            event.stop_event()
     
     # ============== 银行系统 ==============
+    @handle_errors("银行查询失败")
     @filter.command("银行")
     async def cmd_bank(self, event: AstrMessageEvent):
         """银行信息"""
@@ -1743,7 +1265,7 @@ class EconomyPlugin(Star):
             amount = int(parts[-1])
             if amount <= 0:
                 raise ValueError()
-        except Exception:
+        except (ValueError, IndexError):
             yield event.plain_result("✨ 用法：/存款 100")
             return
         
@@ -1773,7 +1295,7 @@ class EconomyPlugin(Star):
             amount = int(parts[-1])
             if amount <= 0:
                 raise ValueError()
-        except Exception:
+        except (ValueError, IndexError):
             yield event.plain_result("✨ 用法：/取款 100")
             return
         
@@ -1794,6 +1316,7 @@ class EconomyPlugin(Star):
         )
     
     # ============== 商店系统 ==============
+    @handle_errors("商店查询失败")
     @filter.command("商店")
     async def cmd_shop(self, event: AstrMessageEvent):
         """商店"""
@@ -1831,7 +1354,7 @@ class EconomyPlugin(Star):
             count = int(parts[2]) if len(parts) >= 3 else 1
             if count <= 0:
                 raise ValueError()
-        except Exception:
+        except (ValueError, IndexError):
             count = 1
         
         result = await self.shop_service.buy_item(user_id, item_name, count)
@@ -1849,6 +1372,7 @@ class EconomyPlugin(Star):
             f"📦 剩余星声：{format_num(result['new_balance'])}星声"
         )
     
+    @handle_errors("背包查询失败")
     @filter.command("背包")
     async def cmd_bag(self, event: AstrMessageEvent):
         """查看背包"""
@@ -1891,7 +1415,7 @@ class EconomyPlugin(Star):
             quantity = int(parts[2])
             if quantity <= 0:
                 raise ValueError()
-        except Exception:
+        except (ValueError, IndexError):
             yield event.plain_result("❌ 请输入有效的数量！")
             return
 
@@ -1900,43 +1424,21 @@ class EconomyPlugin(Star):
 
         # 处理好感值商品
         if item_name in favor_items:
-            # 检查背包中是否有足够的物品
-            async with aiosqlite.connect(self.db_path) as db:
-                cursor = await db.execute(
-                    "SELECT quantity FROM inventory WHERE user_id = ? AND item_name = ?",
-                    (user_id, item_name)
-                )
-                row = await cursor.fetchone()
-                
-                if not row or row[0] < quantity:
-                    yield event.plain_result(f"❌ 你没有足够的{item_name}！")
-                    return
-                
-                # 扣除物品
-                await db.execute(
-                    "UPDATE inventory SET quantity = quantity - ? WHERE user_id = ? AND item_name = ?",
-                    (quantity, user_id, item_name)
-                )
-                
-                # 增加好感值
-                favor_increase = favor_items[item_name] * quantity
-                await db.execute(
-                    "UPDATE users SET favor_value = favor_value + ? WHERE user_id = ?",
-                    (favor_increase, user_id)
-                )
-                
-                # 音乐会门票特殊效果：3%概率获得金色成就
-                achievement_msg = ""
-                if item_name == "音乐会门票":
-                    if random.random() < 0.03:  # 3%概率
-                        # 授予金色成就：形同陌路
-                        achievement_id = "golden_stranger"
-                        await self.achievement_service.grant_achievement_with_db(db, user_id, achievement_id)
-                        achievement_msg = "\n🎁 恭喜获得金色成就：形同陌路"
-                
-                await db.commit()
+            result = await self.shop_service.use_favor_item(
+                user_id, item_name, quantity, favor_items[item_name], 
+                self.achievement_service
+            )
             
-            yield event.plain_result(f"❌ 使用成功！\n使用了 {quantity} 个{item_name}\n增加了 {favor_increase} 点好感值{achievement_msg}")
+            if not result['success']:
+                yield event.plain_result(result['message'])
+                return
+            
+            yield event.plain_result(
+                f"❌ 使用成功！\n"
+                f"使用了 {result['quantity']} 个{result['item_name']}\n"
+                f"增加了 {result['favor_increase']} 点好感值"
+                f"{result['achievement_msg']}"
+            )
         
         # 处理占卜券
         elif item_name == "占卜券":
@@ -1944,7 +1446,7 @@ class EconomyPlugin(Star):
                 bet = int(parts[2])
                 if bet <= 0:
                     raise ValueError()
-            except Exception:
+            except (ValueError, IndexError):
                 yield event.plain_result("❌ 请输入有效的星声数量！")
                 return
 
@@ -1998,7 +1500,7 @@ class EconomyPlugin(Star):
             quantity = int(parts[2]) if len(parts) >= 3 else 1
             if quantity <= 0:
                 raise ValueError()
-        except Exception:
+        except (ValueError, IndexError):
             quantity = 1
         
         # 获取好感值商品列表
@@ -2021,61 +1523,23 @@ class EconomyPlugin(Star):
         total_price = price * quantity
         
         # 使用事务保护整个赠送流程
-        async with aiosqlite.connect(self.db_path) as db:
-            await db.execute("BEGIN IMMEDIATE")
-            try:
-                # 原子扣款：检查余额并扣款
-                cursor = await db.execute(
-                    "UPDATE users SET balance = balance - ? WHERE user_id = ? AND balance >= ?",
-                    (total_price, user_id, total_price)
-                )
-                
-                if cursor.rowcount == 0:
-                    await db.rollback()
-                    yield event.plain_result(f"❌ 余额不足！需要 {format_num(total_price)} 星声")
-                    return
-                
-                # 检查每日限购（在事务中）
-                if daily_limit > 0:
-                    cursor = await db.execute(
-                        "SELECT COALESCE(SUM(count), 0) FROM purchase_log WHERE user_id = ? AND item_name = ? AND purchase_date = ?",
-                        (user_id, item_name, today_str())
-                    )
-                    row = await cursor.fetchone()
-                    purchased_today = row[0] if row else 0
-                    
-                    if purchased_today + quantity > daily_limit:
-                        await db.rollback()
-                        remaining = daily_limit - purchased_today
-                        yield event.plain_result(f"❌ 今日购买次数已达上限！还可购买 {remaining} 个")
-                        return
-                
-                # 记录购买日志
-                await db.execute(
-                    "INSERT OR REPLACE INTO purchase_log (user_id, item_name, purchase_date, count) VALUES (?, ?, ?, COALESCE((SELECT count FROM purchase_log WHERE user_id = ? AND item_name = ? AND purchase_date = ?), 0) + ?)",
-                    (user_id, item_name, today_str(), user_id, item_name, today_str(), quantity)
-                )
-                
-                # 直接使用：增加好感值
-                favor_increase = favor_items[item_name] * quantity
-                await db.execute(
-                    "UPDATE users SET favor_value = favor_value + ? WHERE user_id = ?",
-                    (favor_increase, user_id)
-                )
-                
-                # 音乐会门票特殊效果：3%概率获得金色成就
-                achievement_msg = ""
-                if item_name == "音乐会门票":
-                    if random.random() < 0.03:  # 3%概率
-                        # 授予金色成就：形同陌路
-                        achievement_id = "golden_stranger"
-                        await self.achievement_service.grant_achievement_with_db(db, user_id, achievement_id)
-                        achievement_msg = "\n🎁 恭喜获得金色成就：形同陌路"
-                
-                await db.commit()
-            except Exception:
-                await db.rollback()
-                raise
+        result = await self.shop_service.buy_and_use_favor_item(
+            user_id, item_name, quantity, favor_items[item_name],
+            self.achievement_service
+        )
+        
+        if not result['success']:
+            yield event.plain_result(result['message'])
+            return
+        
+        yield event.plain_result(
+            f"⛔ 赠送成功！\n"
+            f"🎁 {result['item_name']} x{result['quantity']}\n"
+            f"💸 花费：{format_num(result['total_price'])}星声\n"
+            f"💖 增加好感值：+{result['favor_increase']}\n"
+            f"📦 已直接使用"
+            f"{result['achievement_msg']}"
+        )
         
         yield event.plain_result(
             f"⛔ 赠送成功！\n"
@@ -2084,6 +1548,7 @@ class EconomyPlugin(Star):
             f"🎁 增加了 {favor_increase} 点好感值{achievement_msg}"
         )
     
+    @handle_errors("占卜失败")
     @filter.command("Allin")
     async def cmd_allin(self, event: AstrMessageEvent):
         """全部身家梭哈占卜"""
@@ -2100,41 +1565,12 @@ class EconomyPlugin(Star):
             return
 
         # 检查是否有占卜券，如果没有则自动购买
-        async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(
-                "SELECT quantity FROM inventory WHERE user_id = ? AND item_name = ?",
-                (user_id, "占卜券")
-            )
-            row = await cursor.fetchone()
-            
-            ticket_price = 10  # 占卜券价格
-            
-            if not row or int(row[0]) <= 0:
-                # 没有占卜券，尝试自动购买
-                if bet < ticket_price:
-                    yield event.plain_result(f"❌ 你没有占卜券，且星声不足以购买（需要{ticket_price}星声）！")
-                    return
-                
-                # 扣除星声并添加占卜券
-                await db.execute(
-                    "UPDATE users SET balance = balance - ? WHERE user_id = ?",
-                    (ticket_price, user_id)
-                )
-                await db.execute(
-                    """INSERT INTO inventory (user_id, item_name, quantity) 
-                        VALUES (?, ?, 1)
-                        ON CONFLICT(user_id, item_name) 
-                        DO UPDATE SET quantity = quantity + 1""",
-                    (user_id, "占卜券")
-                )
-                await db.commit()
-                
-                # 更新下注金额（扣除购买占卜券的费用）
-                bet -= ticket_price
-                
-                if bet <= 0:
-                    yield event.plain_result("❌ 购买占卜券后没有剩余星声可以Allin！")
-                    return
+        ticket_result = await self.shop_service.ensure_lottery_ticket(user_id, bet)
+        if not ticket_result['success']:
+            yield event.plain_result(ticket_result['message'])
+            return
+        
+        bet = ticket_result['bet']
 
         # 执行占卜
         result = await self.shop_service.do_lottery(user_id, bet, is_allin=True)
@@ -2166,6 +1602,7 @@ class EconomyPlugin(Star):
 
         yield event.plain_result(msg)
     
+    @handle_errors("概率查询失败")
     @filter.command("占卜概率")
     async def cmd_lottery_prob(self, event: AstrMessageEvent):
         """查看占卜概率分布"""
@@ -2198,6 +1635,7 @@ class EconomyPlugin(Star):
         yield event.plain_result("\n".join(lines))
     
     # ============== 工作系统 ==============
+    @handle_errors("工作列表获取失败")
     @filter.command("找工作")
     async def cmd_work_list(self, event: AstrMessageEvent):
         """工作列表"""
@@ -2217,6 +1655,7 @@ class EconomyPlugin(Star):
         
         yield event.plain_result("\n".join(lines))
     
+    @handle_errors("工作应聘失败")
     @filter.command("应聘")
     async def cmd_apply_work(self, event: AstrMessageEvent):
         """应聘工作"""
@@ -2242,6 +1681,7 @@ class EconomyPlugin(Star):
             f"🎁 开始时间：{result['start_time']}"
         )
     
+    @handle_errors("工作状态查询失败")
     @filter.command("工作状态")
     async def cmd_work_status(self, event: AstrMessageEvent):
         """工作状态"""
@@ -2269,6 +1709,7 @@ class EconomyPlugin(Star):
         
         yield event.plain_result(msg)
     
+    @handle_errors("工资领取失败")
     @filter.command("领工资")
     async def cmd_claim_salary(self, event: AstrMessageEvent):
         """领取工资"""
@@ -2290,6 +1731,7 @@ class EconomyPlugin(Star):
         )
     
     # ============== 股票系统 ==============
+    @handle_errors("股市查询失败")
     @filter.command("股市")
     async def cmd_stock_market(self, event: AstrMessageEvent):
         """股市行情"""
@@ -2335,7 +1777,7 @@ class EconomyPlugin(Star):
             quantity = float(parts[2])
             if quantity <= 0:
                 raise ValueError()
-        except Exception:
+        except (ValueError, IndexError):
             yield event.plain_result("❌ 数量格式错误")
             return
         
@@ -2369,7 +1811,7 @@ class EconomyPlugin(Star):
             want_sell = float(parts[2])
             if want_sell <= 0:
                 raise ValueError()
-        except Exception:
+        except (ValueError, IndexError):
             yield event.plain_result("❌ 数量格式错误")
             return
         
@@ -2388,6 +1830,7 @@ class EconomyPlugin(Star):
             f" 净收入：{format_num(result['net_amount'])}星声"
         )
     
+    @handle_errors("持仓查询失败")
     @filter.command("持仓")
     async def cmd_portfolio(self, event: AstrMessageEvent):
         """查看持仓"""
@@ -2435,7 +1878,7 @@ class EconomyPlugin(Star):
             init_price = float(parts[2])
             if init_price < 1 or init_price > 10000:
                 raise ValueError()
-        except Exception:
+        except (ValueError, IndexError):
             yield event.plain_result("❌ 初始股价需在1-10000之间")
             return
         
@@ -2455,6 +1898,7 @@ class EconomyPlugin(Star):
             f" 您获得10万股创始股份"
         )
     
+    @handle_errors("破产申请失败")
     @filter.command("宣告破产")
     async def cmd_bankrupt(self, event: AstrMessageEvent):
         """宣告公司破产"""
@@ -2496,7 +1940,7 @@ class EconomyPlugin(Star):
             amount = int(parts[2])
             if amount < 10000:
                 raise ValueError()
-        except Exception:
+        except (ValueError, IndexError):
             yield event.plain_result("❌ 研发资金至少10000星声")
             return
         
@@ -2513,6 +1957,7 @@ class EconomyPlugin(Star):
             f" 新股价：{result['new_price']:.2f}星声"
         )
     
+    @handle_errors("股东查询失败")
     @filter.command("股东")
     async def cmd_shareholders(self, event: AstrMessageEvent):
         """查看股东列表"""
@@ -2548,6 +1993,7 @@ class EconomyPlugin(Star):
         
         yield event.plain_result("\n".join(lines))
     
+    @handle_errors("K线查询失败")
     @filter.command("k线")
     async def cmd_stock_kline(self, event: AstrMessageEvent):
         """查看股票最近24小时价格走势"""
@@ -2579,6 +2025,7 @@ class EconomyPlugin(Star):
         yield event.plain_result("\n".join(lines))
     
     # ============== 结社系统 ==============
+    @handle_errors("结社查询失败")
     @filter.command("结社")
     async def cmd_society(self, event: AstrMessageEvent):
         """结社看板"""
@@ -2605,6 +2052,7 @@ class EconomyPlugin(Star):
         
         yield event.plain_result("\n".join(lines))
     
+    @handle_errors("结社加入失败")
     @filter.command("加入结社")
     async def cmd_join_society(self, event: AstrMessageEvent):
         """加入结社"""
@@ -2629,6 +2077,7 @@ class EconomyPlugin(Star):
             f"🎁 {result['desc']}"
         )
     
+    @handle_errors("结社信息获取失败")
     @filter.command("我的结社")
     async def cmd_my_society(self, event: AstrMessageEvent):
         """查看我的结社信息"""
